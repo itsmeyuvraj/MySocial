@@ -82,7 +82,9 @@ class MeshSyncService : Service() {
 
         appSettings = com.mysocial.mesh.data.AppSettings.getInstance(this)
         db = MeshDatabase.getInstance(this)
+        if (db.appContext == null) db.appContext = applicationContext
         cryptoManager = CryptoManager.getInstance(this)
+        db.cryptoManager = cryptoManager
         val initialName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "User"
         val peerApkUpdateManager = com.mysocial.mesh.update.PeerApkUpdateManager.getInstance(this)
         peerApkUpdateManager.startServer()
@@ -95,6 +97,35 @@ class MeshSyncService : Service() {
             appSettings = appSettings,
             peerApkUpdateManager = peerApkUpdateManager
         )
+        if (db.onBlobDiscovered == null) {
+            db.onBlobDiscovered = { blobHash ->
+                serviceScope.launch(Dispatchers.IO) {
+                    syncEngine.prioritizeBlob(blobHash)
+                }
+            }
+        }
+        if (db.onDirectMessageReceived == null) {
+            db.onDirectMessageReceived = { messageId, senderId ->
+                serviceScope.launch(Dispatchers.IO) {
+                    try {
+                        val payload = com.mysocial.mesh.model.DirectMessageReceiptPayload(
+                            messageId = messageId,
+                            originalSenderId = senderId,
+                            recipientId = cryptoManager.authorId,
+                            status = 2,
+                            timestamp = System.currentTimeMillis()
+                        )
+                        val res = syncEngine.createAndPublishLocalEntry(
+                            com.mysocial.mesh.model.ContentType.DIRECT_MESSAGE_RECEIPT,
+                            payload.toJson()
+                        )
+                        if (res.isSuccess) {
+                            forceSyncAll()
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -257,17 +288,24 @@ class MeshSyncService : Service() {
             wifiTransport?.updateDisplayName(name)
             bleTransport?.updateDisplayName(name)
 
-            // Initial log sequence
+            // Initial log sequence (tracks both self entries and relayed network entries)
             val latestEntry = db.logEntryDao().getLatestEntryForAuthor(cryptoManager.authorId)
-            if (latestEntry != null) {
-                bleTransport?.updateLatestSequence(latestEntry.sequence)
+            val initialTotal = db.logEntryDao().getTotalEntriesCount()
+            val initialCombined = (latestEntry?.sequence ?: 0L) + initialTotal.toLong()
+            if (initialCombined > 0) {
+                bleTransport?.updateLatestSequence(initialCombined)
             }
 
-            // Reactively observe log sequences so new posts/actions immediately update BLE 5.0 advertisement
+            // Reactively observe log activity so new posts, DMs, or multi-hop relays immediately update BLE 5.0 advertisement
             serviceScope.launch(Dispatchers.IO) {
-                db.logEntryDao().observeLatestSequenceForAuthor(cryptoManager.authorId).collect { maxSeq ->
-                    if (maxSeq != null && maxSeq > 0) {
-                        bleTransport?.updateLatestSequence(maxSeq)
+                combine(
+                    db.logEntryDao().observeLatestSequenceForAuthor(cryptoManager.authorId),
+                    db.logEntryDao().observeTotalEntriesCount()
+                ) { maxSeq, totalEntries ->
+                    (maxSeq ?: 0L) + totalEntries.toLong()
+                }.collect { combinedSeq ->
+                    if (combinedSeq > 0) {
+                        bleTransport?.updateLatestSequence(combinedSeq)
                     }
                 }
             }
@@ -448,6 +486,12 @@ class MeshSyncService : Service() {
 
     fun syncWithDirectIp(targetHost: String, targetPort: Int = 42530) {
         wifiTransport?.syncWithDirectIp(targetHost, targetPort)
+    }
+
+    fun prioritizeBlob(blobHash: String) {
+        serviceScope.launch(Dispatchers.IO) {
+            syncEngine.prioritizeBlob(blobHash)
+        }
     }
 
     fun getSyncEngine(): GossipSyncEngine = syncEngine

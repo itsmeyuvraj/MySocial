@@ -62,7 +62,7 @@ class Converters {
 @Dao
 interface LogEntryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insert(entry: LogEntryEntity)
+    suspend fun insert(entry: LogEntryEntity): Long
 
     @Query("SELECT * FROM log_entries WHERE entryHash = :hash LIMIT 1")
     suspend fun getEntryByHash(hash: String): LogEntryEntity?
@@ -486,6 +486,10 @@ object LogValidator {
         } else {
             if (entry.previousHash == null) {
                 return ValidationResult.Invalid("Sequence ${entry.sequence} entry must have non-null previousHash")
+            }
+            val existingAtSeq = db.logEntryDao().getEntryBySequence(entry.authorId, entry.sequence)
+            if (existingAtSeq != null) {
+                return ValidationResult.Invalid("Author ${entry.authorId} already has sequence ${entry.sequence} with different hash: ${existingAtSeq.entryHash}")
             }
             val previousEntry = db.logEntryDao().getEntryBySequence(entry.authorId, entry.sequence - 1L)
                 ?: return ValidationResult.Invalid("Missing sequence ${entry.sequence - 1L} for author ${entry.authorId} (out of order sync)")

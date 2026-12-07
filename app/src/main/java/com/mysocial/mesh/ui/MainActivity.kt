@@ -199,6 +199,9 @@ class MainActivity : ComponentActivity() {
                 repository.onContentPublished = {
                     s.forceSyncAll()
                 }
+                repository.onPrioritizeBlob = { blobHash ->
+                    s.prioritizeBlob(blobHash)
+                }
                 repository.onPttBroadcast = { burst ->
                     s.broadcastPttBurst(burst)
                 }
@@ -206,6 +209,7 @@ class MainActivity : ComponentActivity() {
                     s.broadcastVoiceCallSignal(signal)
                 }
                 s.getSyncEngine().addPeerIdentifiedListener(peerIdentifiedListener)
+                s.forceSyncAll()
                 lifecycleScope.launch {
                     s.allDiscoveredPeers.collectLatest { peers ->
                         repository.updateDiscoveredPeers(peers)
@@ -247,6 +251,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             syncService?.getSyncEngine()?.removePeerIdentifiedListener(peerIdentifiedListener)
+            repository.onPrioritizeBlob = null
             syncService = null
             isBound = false
         }

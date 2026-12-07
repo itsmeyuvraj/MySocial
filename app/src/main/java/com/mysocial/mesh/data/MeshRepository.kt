@@ -135,6 +135,7 @@ class MeshRepository(
     }
 
     var onContentPublished: (() -> Unit)? = null
+    var onPrioritizeBlob: ((String) -> Unit)? = null
     var onPttBroadcast: ((com.mysocial.mesh.model.PttVoiceBurstPayload) -> Unit)? = null
     var onVoiceCallBroadcast: ((com.mysocial.mesh.model.VoiceCallSignalPayload) -> Unit)? = null
 
@@ -478,7 +479,12 @@ class MeshRepository(
      * Prioritizes downloading a specific blob across active connections.
      */
     suspend fun prioritizeBlobDownload(blobHash: String) {
-        syncEngine.prioritizeBlob(blobHash)
+        val servicePrioritizer = onPrioritizeBlob
+        if (servicePrioritizer != null) {
+            servicePrioritizer.invoke(blobHash)
+        } else {
+            syncEngine.prioritizeBlob(blobHash)
+        }
     }
 
     /**

@@ -87,7 +87,10 @@ class BleMeshTransport(
     private val tag = "BleMeshTransport"
 
     private val isRunning = AtomicBoolean(false)
+    private val isStartedDesired = AtomicBoolean(false)
+    private var btStateReceiver: android.content.BroadcastReceiver? = null
     private val activeSyncDevices = ConcurrentHashMap.newKeySet<String>()
+    private val pendingSyncDevices = ConcurrentHashMap<String, BluetoothDevice>()
     private val lastSyncAttempt = ConcurrentHashMap<String, Long>()
     private val lastEmittedTimes = ConcurrentHashMap<String, Long>()
     private val lastRssiMap = ConcurrentHashMap<String, Int>()
@@ -97,6 +100,7 @@ class BleMeshTransport(
     private val peerPsmMap = ConcurrentHashMap<String, Int>()
     private val peerPhyMap = ConcurrentHashMap<String, String>()
     private val peerSequenceMap = ConcurrentHashMap<String, Long>()
+    private val latestAdvertisedSeqMap = ConcurrentHashMap<String, Long>()
 
     // Dynamic broadcast state
     @Volatile private var currentDisplayName: String = localDisplayName
@@ -187,10 +191,18 @@ class BleMeshTransport(
      */
     @SuppressLint("MissingPermission")
     fun start() {
+        isStartedDesired.set(true)
+        registerBtStateReceiver()
+        startRadioStack()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRadioStack() {
         if (!isRunning.compareAndSet(false, true)) return
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
-            Log.w(tag, "Bluetooth is disabled or unavailable on this device")
+            isRunning.set(false)
+            Log.w(tag, "Bluetooth is disabled or unavailable on this device (waiting for BT enable)")
             return
         }
 
@@ -202,9 +214,40 @@ class BleMeshTransport(
             startScanning()
             startStalePeerPruner()
         } catch (e: SecurityException) {
+            isRunning.set(false)
             Log.e(tag, "Bluetooth permission missing: ${e.message}")
         } catch (e: Exception) {
+            isRunning.set(false)
             Log.e(tag, "Error starting BleMeshTransport: ${e.message}", e)
+        }
+    }
+
+    private fun registerBtStateReceiver() {
+        if (btStateReceiver != null) return
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
+                if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    if (state == BluetoothAdapter.STATE_ON && isStartedDesired.get()) {
+                        Log.i(tag, "Bluetooth adapter turned ON, starting BLE mesh radio stack")
+                        startRadioStack()
+                    } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
+                        Log.i(tag, "Bluetooth adapter turned OFF, pausing BLE mesh radio stack")
+                        stopRadioStack()
+                    }
+                }
+            }
+        }
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                receiver,
+                android.content.IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            btStateReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(tag, "Failed to register Bluetooth state receiver: ${e.message}")
         }
     }
 
@@ -213,6 +256,16 @@ class BleMeshTransport(
      */
     @SuppressLint("MissingPermission")
     fun stop() {
+        isStartedDesired.set(false)
+        btStateReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        btStateReceiver = null
+        stopRadioStack()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopRadioStack() {
         if (!isRunning.compareAndSet(true, false)) return
         Log.i(tag, "Stopping BleMeshTransport")
 
@@ -260,12 +313,14 @@ class BleMeshTransport(
         }
         activeGattClients.clear()
         activeSyncDevices.clear()
+        pendingSyncDevices.clear()
         lastSyncAttempt.clear()
         lastEmittedTimes.clear()
         lastRssiMap.clear()
         peerPsmMap.clear()
         peerPhyMap.clear()
         peerSequenceMap.clear()
+        latestAdvertisedSeqMap.clear()
 
         _peersMap.clear()
         _discoveredPeers.value = emptyList()
@@ -318,6 +373,8 @@ class BleMeshTransport(
 
                             scope.launch(Dispatchers.IO) {
                                 var connection: BluetoothSocketPeerConnection? = null
+                                activeSyncDevices.add(address)
+                                lastSyncAttempt[address] = System.currentTimeMillis()
                                 try {
                                     connection = BluetoothSocketPeerConnection(
                                         peerId = peerId,
@@ -325,12 +382,16 @@ class BleMeshTransport(
                                         transportType = TransportType.BLE,
                                         socket = socket
                                     )
-                                    syncEngine.syncWithPeer(connection)
+                                    val res = syncEngine.syncWithPeer(connection)
+                                    if (res.isSuccess) {
+                                        markPeerSyncedUpToAdvertisedSeq(address, peerId)
+                                    }
                                 } finally {
                                     try { connection?.close() } catch (_: Exception) {}
                                     if (connection == null) {
                                         try { socket.close() } catch (_: Exception) {}
                                     }
+                                    releaseBleSyncSlot(address, peerId)
                                 }
                             }
                         } catch (e: Exception) {
@@ -722,14 +783,14 @@ class BleMeshTransport(
         peerPhyMap[address] = phyDescription
         peerPhyMap[resolvedAuthorId] = phyDescription
 
-        // Check if remote peer has advanced sequence number (new content)
-        val previousSeq = peerSequenceMap[resolvedAuthorId] ?: peerSequenceMap[address] ?: 0L
-        val remoteSeq = extPayload?.latestSequence
-        val hasNewerContent = remoteSeq != null && remoteSeq > previousSeq
+        // Check if remote peer has advanced sequence number beyond last SUCCESSFUL sync
+        val lastSyncedSeq = peerSequenceMap[resolvedAuthorId] ?: peerSequenceMap[address] ?: 0L
+        val remoteSeq = extPayload.latestSequence
+        val hasNewerContent = remoteSeq != null && remoteSeq > lastSyncedSeq
 
-        extPayload?.latestSequence?.let { seq ->
-            peerSequenceMap[address] = seq
-            peerSequenceMap[resolvedAuthorId] = seq
+        if (remoteSeq != null) {
+            latestAdvertisedSeqMap[address] = maxOf(latestAdvertisedSeqMap[address] ?: 0L, remoteSeq)
+            latestAdvertisedSeqMap[resolvedAuthorId] = maxOf(latestAdvertisedSeqMap[resolvedAuthorId] ?: 0L, remoteSeq)
         }
 
         // Emit high-throughput broadcast data if present
@@ -779,15 +840,13 @@ class BleMeshTransport(
 
         // Connect and sync: immediate when newer sequence advertised, otherwise throttle by cooldown
         val lastAttempt = lastSyncAttempt[address] ?: 0L
-        val shouldSync = !activeSyncDevices.contains(address) &&
-            !activeSyncDevices.contains(resolvedAuthorId) &&
-            (hasNewerContent || (now - lastAttempt >= SYNC_COOLDOWN_MS))
+        val shouldAttempt = hasNewerContent || (now - lastAttempt >= SYNC_COOLDOWN_MS)
 
-        if (shouldSync) {
+        if (shouldAttempt) {
             if (hasNewerContent) {
-                Log.i(tag, "Immediate BLE sync triggered for $resolvedAuthorId: remote sequence advanced ($previousSeq -> $remoteSeq)")
+                Log.i(tag, "Immediate BLE sync triggered for $resolvedAuthorId: remote sequence advanced ($lastSyncedSeq -> $remoteSeq)")
             }
-            connectAndSync(device)
+            connectAndSync(device, urgent = hasNewerContent)
         }
     }
 
@@ -871,17 +930,18 @@ class BleMeshTransport(
      * - Fallback: Connects via GATT, requests CONNECTION_PRIORITY_HIGH & 2M PHY, discovers PSM characteristic, then connects L2CAP
      */
     @SuppressLint("MissingPermission")
-    private fun connectAndSync(device: BluetoothDevice) {
+    private fun connectAndSync(device: BluetoothDevice, urgent: Boolean = false) {
         val address = device.address ?: return
         val now = System.currentTimeMillis()
 
-        // Crowd control: limit concurrent outbound BLE connections to prevent Android GATT saturation (max 2-3)
-        if (activeSyncDevices.size >= MAX_CONCURRENT_BLE_SYNC) {
-            Log.d(tag, "Crowd backoff: Active BLE sync slots full ($MAX_CONCURRENT_BLE_SYNC), deferring sync with $address")
+        // Crowd control & deduplication: queue if urgent/newer content when slot is busy instead of dropping
+        if (activeSyncDevices.size >= MAX_CONCURRENT_BLE_SYNC || !activeSyncDevices.add(address)) {
+            if (urgent) {
+                pendingSyncDevices[address] = device
+            }
+            Log.d(tag, "BLE sync busy for $address (active=${activeSyncDevices.size}, urgent=$urgent)")
             return
         }
-
-        if (!activeSyncDevices.add(address)) return
         lastSyncAttempt[address] = now
 
         val knownPsm = peerPsmMap[address]
@@ -917,7 +977,10 @@ class BleMeshTransport(
                         transportType = TransportType.BLE,
                         socket = l2capSocket
                     )
-                    syncEngine.syncWithPeer(conn)
+                    val res = syncEngine.syncWithPeer(conn)
+                    if (res.isSuccess) {
+                        markPeerSyncedUpToAdvertisedSeq(address, peerId)
+                    }
                 } catch (e: Exception) {
                     timeoutJob?.cancel()
                     Log.w(tag, "Direct L2CAP connection failed to $address: ${e.message}. Falling back to GATT discovery.")
@@ -931,10 +994,7 @@ class BleMeshTransport(
                         try { rawSocket?.close() } catch (_: Exception) {}
                     }
                     if (!fallbackNeeded) {
-                        activeSyncDevices.remove(address)
-                        activeSyncDevices.remove(peerId)
-                        updatePeerSyncStatus(address, false)
-                        updatePeerSyncStatus(peerId, false)
+                        releaseBleSyncSlot(address, peerId)
                     }
                 }
                 if (fallbackNeeded) {
@@ -959,39 +1019,42 @@ class BleMeshTransport(
         scope.launch(Dispatchers.IO) {
             var gattClient: BluetoothGatt? = null
             var timeoutJob: Job? = null
+            val discoveryStarted = AtomicBoolean(false)
+            val handedOffToL2cap = AtomicBoolean(false)
+            val gattSlotReleased = AtomicBoolean(false)
+            fun releaseGattSlotOnce() {
+                if (gattSlotReleased.compareAndSet(false, true)) {
+                    releaseBleSyncSlot(address, peerId)
+                }
+            }
             try {
                 timeoutJob = scope.launch(Dispatchers.IO) {
                     delay(GATT_CONNECT_TIMEOUT_MS)
-                    if (activeSyncDevices.contains(address)) {
+                    if (!handedOffToL2cap.get() && activeSyncDevices.contains(address)) {
                         Log.w(tag, "GATT connection watchdog timed out for $address, closing socket")
                         try {
                             gattClient?.disconnect()
                             gattClient?.close()
                         } catch (_: Exception) {}
                         activeGattClients.remove(address)
-                        activeSyncDevices.remove(address)
-                        activeSyncDevices.remove(peerId)
-                        updatePeerSyncStatus(address, false)
-                        updatePeerSyncStatus(peerId, false)
+                        releaseGattSlotOnce()
                     }
                 }
 
                 gattClient = device.connectGatt(context, false, object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                        if (handedOffToL2cap.get()) return
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             Log.w(tag, "GATT connection failed with status $status for $address")
                             timeoutJob?.cancel()
                             try { gatt.close() } catch (_: Exception) {}
                             activeGattClients.remove(address)
-                            activeSyncDevices.remove(address)
-                            activeSyncDevices.remove(peerId)
-                            updatePeerSyncStatus(address, false)
-                            updatePeerSyncStatus(peerId, false)
+                            releaseGattSlotOnce()
                             return
                         }
 
                         if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            Log.i(tag, "GATT connected to $address, requesting CONNECTION_PRIORITY_HIGH and 2M PHY")
+                            Log.i(tag, "GATT connected to $address, requesting CONNECTION_PRIORITY_HIGH, 2M PHY, and MTU")
 
                             // 1. Request High Connection Priority
                             gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
@@ -1005,18 +1068,31 @@ class BleMeshTransport(
                                 )
                             }
 
-                            // 3. Request high MTU
-                            gatt.requestMtu(517)
-
-                            gatt.discoverServices()
+                            // 3. Request MTU first; discoverServices runs cleanly in onMtuChanged (or fallback delay) to avoid GATT queue collision
+                            val requested = gatt.requestMtu(517)
+                            if (!requested) {
+                                if (discoveryStarted.compareAndSet(false, true)) {
+                                    gatt.discoverServices()
+                                }
+                            } else {
+                                scope.launch(Dispatchers.IO) {
+                                    delay(1200L)
+                                    if (discoveryStarted.compareAndSet(false, true)) {
+                                        try { gatt.discoverServices() } catch (_: Exception) {}
+                                    }
+                                }
+                            }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             timeoutJob?.cancel()
                             try { gatt.close() } catch (_: Exception) {}
                             activeGattClients.remove(address)
-                            activeSyncDevices.remove(address)
-                            activeSyncDevices.remove(peerId)
-                            updatePeerSyncStatus(address, false)
-                            updatePeerSyncStatus(peerId, false)
+                            releaseGattSlotOnce()
+                        }
+                    }
+
+                    override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                        if (discoveryStarted.compareAndSet(false, true)) {
+                            try { gatt.discoverServices() } catch (_: Exception) {}
                         }
                     }
 
@@ -1030,19 +1106,13 @@ class BleMeshTransport(
                                 timeoutJob?.cancel()
                                 try { gatt.disconnect(); gatt.close() } catch (_: Exception) {}
                                 activeGattClients.remove(address)
-                                activeSyncDevices.remove(address)
-                                activeSyncDevices.remove(peerId)
-                                updatePeerSyncStatus(address, false)
-                                updatePeerSyncStatus(peerId, false)
+                                releaseGattSlotOnce()
                             }
                         } else {
                             timeoutJob?.cancel()
                             try { gatt.disconnect(); gatt.close() } catch (_: Exception) {}
                             activeGattClients.remove(address)
-                            activeSyncDevices.remove(address)
-                            activeSyncDevices.remove(peerId)
-                            updatePeerSyncStatus(address, false)
-                            updatePeerSyncStatus(peerId, false)
+                            releaseGattSlotOnce()
                         }
                     }
 
@@ -1077,6 +1147,7 @@ class BleMeshTransport(
                                 val remotePsm = ByteBuffer.wrap(value).int
                                 if (remotePsm > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                     Log.i(tag, "Attempting BLE L2CAP CoC channel connection to $address on PSM $remotePsm")
+                                    handedOffToL2cap.set(true)
                                     timeoutJob?.cancel()
                                     peerPsmMap[address] = remotePsm
                                     peerPsmMap[peerId] = remotePsm
@@ -1106,7 +1177,10 @@ class BleMeshTransport(
                                                 transportType = TransportType.BLE,
                                                 socket = l2capSocket
                                             )
-                                            syncEngine.syncWithPeer(conn)
+                                            val res = syncEngine.syncWithPeer(conn)
+                                            if (res.isSuccess) {
+                                                markPeerSyncedUpToAdvertisedSeq(address, peerId)
+                                            }
                                         } catch (e: Exception) {
                                             connectTimeoutJob?.cancel()
                                             Log.w(tag, "L2CAP connection failed to $address: ${e.message}")
@@ -1116,10 +1190,7 @@ class BleMeshTransport(
                                             if (conn == null) {
                                                 try { rawSocket?.close() } catch (_: Exception) {}
                                             }
-                                            activeSyncDevices.remove(address)
-                                            activeSyncDevices.remove(peerId)
-                                            updatePeerSyncStatus(address, false)
-                                            updatePeerSyncStatus(peerId, false)
+                                            releaseGattSlotOnce()
                                         }
                                     }
                                     return
@@ -1129,10 +1200,7 @@ class BleMeshTransport(
                         timeoutJob?.cancel()
                         try { gatt.disconnect(); gatt.close() } catch (_: Exception) {}
                         activeGattClients.remove(address)
-                        activeSyncDevices.remove(address)
-                        activeSyncDevices.remove(peerId)
-                        updatePeerSyncStatus(address, false)
-                        updatePeerSyncStatus(peerId, false)
+                        releaseGattSlotOnce()
                     }
                 })
 
@@ -1140,20 +1208,45 @@ class BleMeshTransport(
                     activeGattClients[address] = gattClient
                 } else {
                     timeoutJob.cancel()
-                    activeSyncDevices.remove(address)
-                    activeSyncDevices.remove(peerId)
-                    updatePeerSyncStatus(address, false)
-                    updatePeerSyncStatus(peerId, false)
+                    releaseGattSlotOnce()
                 }
             } catch (e: Exception) {
                 Log.w(tag, "BLE connection to $address failed: ${e.message}")
                 timeoutJob?.cancel()
                 try { gattClient?.close() } catch (_: Exception) {}
                 activeGattClients.remove(address)
-                activeSyncDevices.remove(address)
-                activeSyncDevices.remove(peerId)
-                updatePeerSyncStatus(address, false)
-                updatePeerSyncStatus(peerId, false)
+                releaseGattSlotOnce()
+            }
+        }
+    }
+
+    private fun markPeerSyncedUpToAdvertisedSeq(address: String, peerId: String) {
+        val advSeq = maxOf(
+            latestAdvertisedSeqMap[address] ?: 0L,
+            latestAdvertisedSeqMap[peerId] ?: 0L
+        )
+        if (advSeq > 0L) {
+            peerSequenceMap[address] = maxOf(peerSequenceMap[address] ?: 0L, advSeq)
+            peerSequenceMap[peerId] = maxOf(peerSequenceMap[peerId] ?: 0L, advSeq)
+        }
+    }
+
+    private fun releaseBleSyncSlot(address: String, peerId: String) {
+        activeSyncDevices.remove(address)
+        activeSyncDevices.remove(peerId)
+        updatePeerSyncStatus(address, false)
+        updatePeerSyncStatus(peerId, false)
+
+        val queuedSame = pendingSyncDevices.remove(address)
+        val nextDevice = queuedSame ?: pendingSyncDevices.entries.firstOrNull()?.let {
+            pendingSyncDevices.remove(it.key)
+        }
+        if (nextDevice != null && isRunning.get()) {
+            scope.launch(Dispatchers.IO) {
+                delay(150L)
+                if (isRunning.get()) {
+                    connectAndSync(nextDevice, urgent = true)
+                }
             }
         }
     }
@@ -1169,7 +1262,7 @@ class BleMeshTransport(
         } catch (_: Exception) {
             null
         } ?: return
-        connectAndSync(device)
+        connectAndSync(device, urgent = true)
     }
 
     /**

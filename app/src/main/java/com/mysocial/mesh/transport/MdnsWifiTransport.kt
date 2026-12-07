@@ -69,6 +69,11 @@ class MdnsWifiTransport(
 
     private val isRunning = AtomicBoolean(false)
     private val activeSyncPeers = ConcurrentHashMap.newKeySet<String>()
+    private val pendingOutboundPeers = ConcurrentHashMap<String, Triple<String, Int, String>>()
+    private val consecutiveFailures = ConcurrentHashMap<String, Int>()
+    private val resolveAttempts = ConcurrentHashMap<String, Int>()
+    private val activeInboundCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val inboundIpCounts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val inboundIpThrottle = ConcurrentHashMap<String, Long>()
 
     private val _peersMap = ConcurrentHashMap<String, DiscoveredPeer>()
@@ -112,6 +117,8 @@ class MdnsWifiTransport(
         const val ADB_EMULATOR_TO_PHONE_PORT = 42540
         const val ADB_EMULATOR_TO_PHONE_AUDIO_PORT = 42541
         private const val MAX_CONCURRENT_WIFI_SYNC = 4
+        private const val MAX_INBOUND_PER_IP = 3
+        private const val MAX_RESOLVE_RETRIES = 3
     }
 
     val isEmulator: Boolean by lazy {
@@ -244,6 +251,11 @@ class MdnsWifiTransport(
         serverSocket = null
 
         serviceNameToPeerId.clear()
+        pendingOutboundPeers.clear()
+        consecutiveFailures.clear()
+        resolveAttempts.clear()
+        inboundIpCounts.clear()
+        activeInboundCount.set(0)
         _peersMap.clear()
         _discoveredPeers.value = emptyList()
     }
@@ -271,19 +283,22 @@ class MdnsWifiTransport(
             "Nearby Device"
         }
 
-        val existing = _peersMap.remove(tempKey)
-            ?: _peersMap.remove(realAuthorId)
-            ?: _peersMap.values.find { it.hostAddress == tempKey || it.peerId == tempKey }
+        val existingByReal = _peersMap.remove(realAuthorId)
+        val existingByTemp = if (tempKey != realAuthorId) _peersMap.remove(tempKey) else null
+        val existingByLookup = if (existingByReal == null && existingByTemp == null) {
+            _peersMap.values.find { it.hostAddress == tempKey || it.peerId == tempKey }
+        } else null
+        val existing = existingByReal ?: existingByTemp ?: existingByLookup
 
-        val host = existing?.hostAddress ?: if (tempKey.startsWith("direct_")) {
+        val tempHost = if (tempKey.startsWith("direct_")) {
             tempKey.removePrefix("direct_").replace("_", ".")
         } else if (tempKey.contains(".")) {
             tempKey
         } else {
             null
         }
-
-        val p = existing?.port ?: if (host == "127.0.0.1") ADB_REVERSE_PORT else DEFAULT_PORT
+        val host = existingByReal?.hostAddress ?: existingByTemp?.hostAddress ?: existing?.hostAddress ?: tempHost
+        val p = existingByReal?.port ?: existingByTemp?.port ?: existing?.port ?: if (host == "127.0.0.1") ADB_REVERSE_PORT else DEFAULT_PORT
 
         val updatedPeer = DiscoveredPeer(
             peerId = realAuthorId,
@@ -342,8 +357,6 @@ class MdnsWifiTransport(
             } catch (e: Exception) {
                 Log.w(tag, "Direct IP sync with $targetHost:$targetPort failed: ${e.message}")
                 removePeer(peerId)
-                val toRemove = _peersMap.entries.filter { it.value.hostAddress == targetHost }.map { it.key }
-                toRemove.forEach { removePeer(it) }
             } finally {
                 connection?.close()
                 activeSyncPeers.remove(peerKey)
@@ -512,27 +525,25 @@ class MdnsWifiTransport(
         val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
         val now = System.currentTimeMillis()
         val lastConn = inboundIpThrottle[remoteIp] ?: 0L
-        if (now - lastConn < 250L) {
-            Log.d(tag, "Throttling rapid inbound connection from $remoteIp")
+        if (now - lastConn < 40L) {
+            Log.d(tag, "Throttling tight socket burst from $remoteIp")
             try { socket.close() } catch (_: Exception) {}
             return
         }
         inboundIpThrottle[remoteIp] = now
 
-        if (activeSyncPeers.size >= MAX_CONCURRENT_WIFI_SYNC) {
-            Log.w(tag, "Dropping inbound connection from $remoteIp: max concurrent Wi-Fi sync limit ($MAX_CONCURRENT_WIFI_SYNC) reached")
+        val perIpCount = inboundIpCounts.getOrPut(remoteIp) { java.util.concurrent.atomic.AtomicInteger(0) }
+        if (activeInboundCount.get() >= MAX_CONCURRENT_WIFI_SYNC * 2 || perIpCount.get() >= MAX_INBOUND_PER_IP) {
+            Log.w(tag, "Dropping inbound connection from $remoteIp: concurrency limit reached (total=${activeInboundCount.get()}, perIp=${perIpCount.get()})")
             try { socket.close() } catch (_: Exception) {}
             return
         }
 
+        activeInboundCount.incrementAndGet()
+        perIpCount.incrementAndGet()
         Log.i(tag, "Accepted inbound TCP connection from $remoteIp:${socket.port}")
         val safeIpKey = remoteIp.replace(".", "_")
         val peerId = "direct_$safeIpKey"
-        if (!activeSyncPeers.add(peerId)) {
-            Log.d(tag, "Inbound sync with $peerId already active, dropping duplicate socket")
-            try { socket.close() } catch (_: Exception) {}
-            return
-        }
 
         val returnHost = if (isEmulator && remoteIp == "127.0.0.1") "10.0.2.2" else remoteIp
         val returnPort = when {
@@ -564,9 +575,10 @@ class MdnsWifiTransport(
         } catch (e: Exception) {
             Log.e(tag, "Inbound sync failed with $remoteIp: ${e.message}")
         } finally {
-            activeSyncPeers.remove(peerId)
             connection.close()
-            if (peerId.startsWith("direct_")) {
+            val remainingForIp = perIpCount.decrementAndGet().coerceAtLeast(0)
+            activeInboundCount.decrementAndGet()
+            if (remainingForIp == 0 && peerId.startsWith("direct_")) {
                 _peersMap.remove(peerId)
                 updatePeersState()
             }
@@ -699,13 +711,27 @@ class MdnsWifiTransport(
         try {
             manager.resolveService(next, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    Log.w(tag, "Resolve failed for ${serviceInfo.serviceName}: $errorCode")
+                    val attempt = (resolveAttempts[serviceInfo.serviceName] ?: 0) + 1
+                    Log.w(tag, "Resolve failed for ${serviceInfo.serviceName}: errorCode=$errorCode (attempt $attempt)")
                     isResolving.set(false)
-                    processNextResolve()
+                    if (attempt <= MAX_RESOLVE_RETRIES && isRunning.get()) {
+                        resolveAttempts[serviceInfo.serviceName] = attempt
+                        scope.launch {
+                            delay(400L * attempt)
+                            if (isRunning.get()) {
+                                resolveQueue.offer(serviceInfo)
+                                processNextResolve()
+                            }
+                        }
+                    } else {
+                        resolveAttempts.remove(serviceInfo.serviceName)
+                        processNextResolve()
+                    }
                 }
 
                 override fun onServiceResolved(resolved: NsdServiceInfo) {
                     try {
+                        resolveAttempts.remove(resolved.serviceName)
                         handleResolvedPeer(resolved)
                     } finally {
                         isResolving.set(false)
@@ -763,72 +789,104 @@ class MdnsWifiTransport(
     }
 
     private fun triggerOutboundSync(hostAddress: String, port: Int, peerId: String, peerName: String) {
-        // Crowd control: limit concurrent outbound Wi-Fi syncs to avoid flooding local AP / hotspot
-        if (activeSyncPeers.size >= MAX_CONCURRENT_WIFI_SYNC) {
-            Log.d(tag, "Crowd backoff: Active Wi-Fi sync slots full ($MAX_CONCURRENT_WIFI_SYNC), deferring sync with $peerId")
-            return
-        }
+        if (!isRunning.get()) return
 
-        if (!activeSyncPeers.add(peerId)) {
-            // Already syncing with this peer
+        // Queue sync instead of dropping it when slot is busy or crowd limit is reached
+        if (activeSyncPeers.size >= MAX_CONCURRENT_WIFI_SYNC || !activeSyncPeers.add(peerId)) {
+            Log.d(tag, "Queueing pending Wi-Fi sync with $peerId ($hostAddress:$port) while active")
+            pendingOutboundPeers[peerId] = Triple(hostAddress, port, peerName)
             return
         }
 
         scope.launch(Dispatchers.IO) {
             updatePeerSyncStatus(peerId, true)
-            var connection: StreamPeerConnection? = null
+            var succeeded = false
             try {
-                val candidateHosts = linkedSetOf<Pair<String, Int>>()
-                // If the discovered host is an emulator's private NAT IP (10.0.2.x),
-                // physical devices cannot reach it over Wi-Fi. If USB/ADB reverse is active,
-                // 127.0.0.1 on the same port connects to the emulator.
-                if (hostAddress.startsWith("10.0.2.")) {
-                    candidateHosts.add("127.0.0.1" to ADB_REVERSE_PORT)
-                    if (port != serverPort) candidateHosts.add("127.0.0.1" to port)
-                    if (DEFAULT_PORT != serverPort) candidateHosts.add("127.0.0.1" to DEFAULT_PORT)
-                }
-                candidateHosts.add(hostAddress to port)
-                if (port != DEFAULT_PORT) {
-                    candidateHosts.add(hostAddress to DEFAULT_PORT)
-                }
-
-                var socket: Socket? = null
-                var connectedHost = ""
-                var connectedPort = port
-                for ((h, p) in candidateHosts) {
+                for (attempt in 1..2) {
+                    var connection: StreamPeerConnection? = null
                     try {
-                        Log.i(tag, "Attempting connection to $peerName at $h:$p")
-                        val s = Socket()
-                        s.tcpNoDelay = true
-                        s.connect(java.net.InetSocketAddress(h, p), 3500)
-                        socket = s
-                        connectedHost = h
-                        connectedPort = p
-                        Log.i(tag, "Connected to $peerName at $h:$p")
-                        break
+                        val candidateHosts = linkedSetOf<Pair<String, Int>>()
+                        if (hostAddress.startsWith("10.0.2.")) {
+                            candidateHosts.add("127.0.0.1" to ADB_REVERSE_PORT)
+                            if (port != serverPort) candidateHosts.add("127.0.0.1" to port)
+                            if (DEFAULT_PORT != serverPort) candidateHosts.add("127.0.0.1" to DEFAULT_PORT)
+                        }
+                        candidateHosts.add(hostAddress to port)
+                        if (port != DEFAULT_PORT) {
+                            candidateHosts.add(hostAddress to DEFAULT_PORT)
+                        }
+
+                        var socket: Socket? = null
+                        for ((h, p) in candidateHosts) {
+                            try {
+                                Log.i(tag, "Attempting connection to $peerName at $h:$p (attempt $attempt)")
+                                val s = Socket()
+                                s.tcpNoDelay = true
+                                s.connect(java.net.InetSocketAddress(h, p), 3500)
+                                socket = s
+                                Log.i(tag, "Connected to $peerName at $h:$p")
+                                break
+                            } catch (e: Exception) {
+                                Log.w(tag, "Failed to connect to $h:$p: ${e.message}")
+                            }
+                        }
+
+                        if (socket == null) {
+                            throw java.io.IOException("Unable to connect to $peerName on any candidate address")
+                        }
+
+                        connection = StreamPeerConnection(
+                            peerId = peerId,
+                            peerName = peerName,
+                            transportType = TransportType.MDNS_WIFI,
+                            socket = socket
+                        )
+                        val syncRes = syncEngine.syncWithPeer(connection)
+                        if (syncRes.isSuccess) {
+                            succeeded = true
+                            consecutiveFailures.remove(peerId)
+                            break
+                        } else {
+                            Log.w(tag, "Sync handshake/exchange failed with $peerId (attempt $attempt): ${syncRes.exceptionOrNull()?.message}")
+                        }
                     } catch (e: Exception) {
-                        Log.w(tag, "Failed to connect to $h:$p: ${e.message}")
+                        Log.w(tag, "Outbound sync with $peerId failed (attempt $attempt): ${e.message}")
+                    } finally {
+                        connection?.close()
+                    }
+
+                    if (attempt < 2 && isRunning.get()) {
+                        delay(450L)
                     }
                 }
 
-                if (socket == null) {
-                    throw java.io.IOException("Unable to connect to $peerName on any candidate address")
+                if (!succeeded) {
+                    val failCount = (consecutiveFailures[peerId] ?: 0) + 1
+                    consecutiveFailures[peerId] = failCount
+                    if (failCount >= 5) {
+                        Log.w(tag, "Removing peer $peerId after $failCount consecutive failed syncs")
+                        consecutiveFailures.remove(peerId)
+                        removePeer(peerId)
+                    }
                 }
-
-                connection = StreamPeerConnection(
-                    peerId = peerId,
-                    peerName = peerName,
-                    transportType = TransportType.MDNS_WIFI,
-                    socket = socket
-                )
-                syncEngine.syncWithPeer(connection)
-            } catch (e: Exception) {
-                Log.w(tag, "Outbound sync with $peerId failed: ${e.message}")
-                removePeer(peerId)
             } finally {
-                connection?.close()
                 activeSyncPeers.remove(peerId)
                 updatePeerSyncStatus(peerId, false)
+
+                // Immediately flush queued follow-up sync for this peer or next queued peer
+                val samePeerQueued = pendingOutboundPeers.remove(peerId)
+                if (samePeerQueued != null && isRunning.get()) {
+                    delay(120L)
+                    triggerOutboundSync(samePeerQueued.first, samePeerQueued.second, peerId, samePeerQueued.third)
+                } else {
+                    val nextEntry = pendingOutboundPeers.entries.firstOrNull()
+                    if (nextEntry != null && isRunning.get()) {
+                        val queued = pendingOutboundPeers.remove(nextEntry.key)
+                        if (queued != null) {
+                            triggerOutboundSync(queued.first, queued.second, nextEntry.key, queued.third)
+                        }
+                    }
+                }
             }
         }
     }

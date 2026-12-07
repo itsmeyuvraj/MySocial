@@ -270,6 +270,7 @@ class ComposerViewModel(
     }
 
     fun publishPost(context: Context, onSuccess: () -> Unit) {
+        if (_isPublishing.value) return
         val text = _postText.value.trim()
         val imageUri = _selectedImageUri.value
         val validPollOptions = if (_isPollEnabled.value) {

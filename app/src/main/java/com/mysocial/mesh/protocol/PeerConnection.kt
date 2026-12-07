@@ -69,9 +69,13 @@ class StreamPeerConnection(
             try {
                 while (isConnected) {
                     val frame = FrameCodec.readFrame(inputStream) ?: break
-                    val json = String(frame, Charsets.UTF_8)
-                    val message = GossipMessage.decode(json)
-                    incomingChannel.trySend(message)
+                    try {
+                        val json = String(frame, Charsets.UTF_8)
+                        val message = GossipMessage.decode(json)
+                        incomingChannel.trySend(message)
+                    } catch (e: Exception) {
+                        android.util.Log.w("StreamPeerConn", "Ignoring malformed frame from $peerId: ${e.message}")
+                    }
                 }
             } catch (e: Exception) {
                 // Connection closed, timed out, or error
@@ -132,9 +136,13 @@ class BluetoothSocketPeerConnection(
             try {
                 while (isConnected) {
                     val frame = FrameCodec.readFrame(inputStream) ?: break
-                    val json = String(frame, Charsets.UTF_8)
-                    val message = GossipMessage.decode(json)
-                    incomingChannel.trySend(message)
+                    try {
+                        val json = String(frame, Charsets.UTF_8)
+                        val message = GossipMessage.decode(json)
+                        incomingChannel.trySend(message)
+                    } catch (e: Exception) {
+                        android.util.Log.w("BtSocketPeerConn", "Ignoring malformed BLE frame from $peerId: ${e.message}")
+                    }
                 }
             } catch (_: Exception) {
             } finally {

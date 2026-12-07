@@ -23,6 +23,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -412,29 +414,46 @@ class GossipSyncEngine(
     suspend fun syncBlobsWithPeer(connection: PeerConnection) = withContext(Dispatchers.IO) {
         val peerId = connection.peerId
         try {
-            // 1. Broadcast completed blobs this node holds (BLOB_HAVE)
+            // 1. Broadcast completed blobs this node holds (even when empty for fast zero-blob completion)
             val completedHashes = db.blobDao().getCompletedBlobHashes()
-            if (completedHashes.isNotEmpty()) {
-                connection.send(GossipMessage.BlobHave(blobHashes = completedHashes))
-            }
+            connection.send(GossipMessage.BlobHave(blobHashes = completedHashes))
 
             // 2. Request missing chunks for any incomplete media posts
-            requestMissingBlobs(connection)
+            var hadActiveTransfer = requestMissingBlobs(connection)
+            var remoteHaveReceived = false
+            var remoteHasBlobs = false
 
             // 3. Process incoming blob streaming packets
             while (connection.isConnected) {
-                val msg = withTimeoutOrNull(4000L) {
+                if (remoteHaveReceived && completedHashes.isEmpty() && !remoteHasBlobs && !hadActiveTransfer) {
+                    break
+                }
+                val timeoutMs = when {
+                    hadActiveTransfer || remoteHasBlobs -> 4000L
+                    completedHashes.isNotEmpty() -> 2000L
+                    else -> 1200L
+                }
+                val msg = withTimeoutOrNull(timeoutMs) {
                     connection.receiveMessage()
                 } ?: break // Idle timeout for blob exchange
 
                 when (msg) {
                     is GossipMessage.BlobHave -> {
-                        handleBlobHave(connection, msg)
+                        remoteHaveReceived = true
+                        remoteHasBlobs = msg.blobHashes.isNotEmpty()
+                        if (handleBlobHave(connection, msg)) {
+                            hadActiveTransfer = true
+                        }
+                        if (completedHashes.isEmpty() && !remoteHasBlobs && !hadActiveTransfer) {
+                            break
+                        }
                     }
                     is GossipMessage.BlobReq -> {
+                        hadActiveTransfer = true
                         handleBlobReq(connection, msg)
                     }
                     is GossipMessage.BlobChunk -> {
+                        hadActiveTransfer = true
                         handleBlobChunk(peerId, msg)
                     }
                     else -> {}
@@ -511,7 +530,8 @@ class GossipSyncEngine(
      * Inspects incomplete manifests in Room and requests missing 16 KB chunks from peer,
      * prioritizing pinned hashtags / followed authors and skipping muted hashtags.
      */
-    private suspend fun requestMissingBlobs(connection: PeerConnection) {
+    private suspend fun requestMissingBlobs(connection: PeerConnection): Boolean {
+        var sentAny = false
         val incomplete = filterAndPrioritizeIncompleteManifests(db.blobDao().getIncompleteManifests())
         for (manifest in incomplete) {
             if (!connection.isConnected) break
@@ -525,15 +545,19 @@ class GossipSyncEngine(
                         missingChunksBitfield = bitfield
                     )
                 )
+                sentAny = true
             }
         }
+        return sentAny
     }
 
     /**
      * Handles peer's BLOB_HAVE: requests missing chunks for matching incomplete manifests,
      * respecting hashtag priorities and mute preferences.
      */
-    private suspend fun handleBlobHave(connection: PeerConnection, have: GossipMessage.BlobHave) {
+    private suspend fun handleBlobHave(connection: PeerConnection, have: GossipMessage.BlobHave): Boolean {
+        if (have.blobHashes.isEmpty()) return false
+        var sentAny = false
         val matching = db.blobDao().getIncompleteManifests().filter { have.blobHashes.contains(it.blobHash) }
         val prioritized = filterAndPrioritizeIncompleteManifests(matching)
         for (manifest in prioritized) {
@@ -547,8 +571,10 @@ class GossipSyncEngine(
                         missingChunksBitfield = bitfield
                     )
                 )
+                sentAny = true
             }
         }
+        return sentAny
     }
 
     /**
@@ -917,63 +943,66 @@ class GossipSyncEngine(
         contentType: com.mysocial.mesh.model.ContentType,
         contentJson: String
     ): Result<LogEntry> = withContext(Dispatchers.IO) {
-        try {
-            val authorId = cryptoManager.authorId
-            val latest = db.logEntryDao().getLatestEntryForAuthor(authorId)
-            val nextSequence = (latest?.sequence ?: 0L) + 1L
-            val previousHash = latest?.entryHash
-            val timestamp = System.currentTimeMillis()
+        val authorId = cryptoManager.authorId
+        val publishLock = authorPublishLocks.getOrPut(authorId) { Mutex() }
+        publishLock.withLock {
+            try {
+                val latest = db.logEntryDao().getLatestEntryForAuthor(authorId)
+                val nextSequence = (latest?.sequence ?: 0L) + 1L
+                val previousHash = latest?.entryHash
+                val timestamp = System.currentTimeMillis()
 
-            val signature = cryptoManager.signEntry(
-                sequence = nextSequence,
-                previousHash = previousHash,
-                timestamp = timestamp,
-                contentType = contentType.name,
-                contentJson = contentJson
-            )
+                val signature = cryptoManager.signEntry(
+                    sequence = nextSequence,
+                    previousHash = previousHash,
+                    timestamp = timestamp,
+                    contentType = contentType.name,
+                    contentJson = contentJson
+                )
 
-            val entryHash = CryptoManager.computeEntryHash(
-                authorId = authorId,
-                sequence = nextSequence,
-                previousHash = previousHash,
-                timestamp = timestamp,
-                contentType = contentType.name,
-                contentJson = contentJson,
-                signature = signature
-            )
+                val entryHash = CryptoManager.computeEntryHash(
+                    authorId = authorId,
+                    sequence = nextSequence,
+                    previousHash = previousHash,
+                    timestamp = timestamp,
+                    contentType = contentType.name,
+                    contentJson = contentJson,
+                    signature = signature
+                )
 
-            val isSos = contentType == ContentType.POST && contentJson.contains("\"isSos\":true")
-            val powNonce = ProofOfWorkEngine.mineNonce(
-                authorId = authorId,
-                sequence = nextSequence,
-                previousHash = previousHash,
-                timestamp = timestamp,
-                contentType = contentType.name,
-                contentJson = contentJson,
-                signature = signature,
-                isSos = isSos
-            )
+                val isSos = contentType == ContentType.POST && contentJson.contains("\"isSos\":true")
+                val powNonce = ProofOfWorkEngine.mineNonce(
+                    authorId = authorId,
+                    sequence = nextSequence,
+                    previousHash = previousHash,
+                    timestamp = timestamp,
+                    contentType = contentType.name,
+                    contentJson = contentJson,
+                    signature = signature,
+                    isSos = isSos
+                )
 
-            val entry = LogEntry(
-                authorId = authorId,
-                sequence = nextSequence,
-                previousHash = previousHash,
-                timestamp = timestamp,
-                contentType = contentType,
-                contentJson = contentJson,
-                signature = signature,
-                entryHash = entryHash,
-                powNonce = powNonce
-            )
+                val entry = LogEntry(
+                    authorId = authorId,
+                    sequence = nextSequence,
+                    previousHash = previousHash,
+                    timestamp = timestamp,
+                    contentType = contentType,
+                    contentJson = contentJson,
+                    signature = signature,
+                    entryHash = entryHash,
+                    powNonce = powNonce
+                )
 
-            val insertResult = db.insertAndProject(entry, hopDistance = 0)
-            if (insertResult.isSuccess) {
-                Result.success(entry)
-            } else {
-                Result.failure(insertResult.exceptionOrNull() ?: IllegalStateException("Failed to insert local entry"))
+                val insertResult = db.insertAndProject(entry, hopDistance = 0)
+                if (insertResult.isSuccess) {
+                    Result.success(entry)
+                } else {
+                    Result.failure(insertResult.exceptionOrNull() ?: IllegalStateException("Failed to insert local entry"))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
@@ -1041,5 +1070,10 @@ class GossipSyncEngine(
     fun release() {
         engineScope.cancel()
         activeConnections.clear()
+    }
+
+    companion object {
+        // Process-wide per-author lock to prevent concurrent sequence/hash chain races across repositories/coros
+        private val authorPublishLocks = ConcurrentHashMap<String, Mutex>()
     }
 }
