@@ -1,8 +1,13 @@
 package com.mysocial.mesh.transport
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import com.mysocial.mesh.data.AppSettings
@@ -18,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -119,6 +125,42 @@ class MdnsWifiTransport(
         private const val MAX_CONCURRENT_WIFI_SYNC = 4
         private const val MAX_INBOUND_PER_IP = 3
         private const val MAX_RESOLVE_RETRIES = 3
+
+        /**
+         * Picks the most reachable remote IP address from NSD results on real dual-stack hardware.
+         * Strongly prefers non-link-local IPv4 over IPv6 link-local (fe80::...%wlan0) which often
+         * fails or routes ambiguously across Android Wi-Fi/Hotspot interfaces.
+         */
+        internal fun selectPreferredHostAddress(
+            addresses: List<InetAddress>,
+            fallbackHost: InetAddress? = null
+        ): String? {
+            val combined = buildList {
+                addAll(addresses)
+                if (fallbackHost != null) add(fallbackHost)
+            }.filter { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+
+            if (combined.isEmpty()) return null
+
+            val chosen = combined.firstOrNull { it is Inet4Address && !it.isLinkLocalAddress }
+                ?: combined.firstOrNull { !it.isLinkLocalAddress && it is Inet4Address }
+                ?: combined.firstOrNull { !it.isLinkLocalAddress }
+                ?: combined.firstOrNull { it is Inet4Address }
+                ?: combined.firstOrNull()
+
+            val raw = chosen?.hostAddress ?: return null
+            return if (chosen is Inet4Address) raw.substringBefore('%') else raw
+        }
+
+        internal fun dhcpIntToIpv4(ipInt: Int): String? {
+            if (ipInt == 0) return null
+            val b1 = ipInt and 0xFF
+            val b2 = (ipInt shr 8) and 0xFF
+            val b3 = (ipInt shr 16) and 0xFF
+            val b4 = (ipInt shr 24) and 0xFF
+            val host = "$b1.$b2.$b3.$b4"
+            return if (host == "0.0.0.0" || host == "127.0.0.1") null else host
+        }
     }
 
     val isEmulator: Boolean by lazy {
@@ -140,15 +182,21 @@ class MdnsWifiTransport(
     private val resolveQueue = java.util.concurrent.ConcurrentLinkedQueue<NsdServiceInfo>()
     private val isResolving = AtomicBoolean(false)
     private var emulatorBridgeJob: Job? = null
+    private var hotspotProbeJob: Job? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     /**
-     * Start the local ServerSocket and register mDNS service.
+     * Start the local ServerSocket, acquire Wi-Fi MulticastLock, and register mDNS service.
      */
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
         Log.i(tag, "Starting MdnsWifiTransport for $localDisplayName ($localAuthorId) [isEmulator=$isEmulator]")
 
         try {
+            // 0. Acquire MulticastLock so real Wi-Fi radios do not sleep/drop mDNS packets
+            acquireMulticastLock()
+
             // 1. Bind local server socket (try DEFAULT_PORT first, fallback to ephemeral port)
             serverSocket = try {
                 ServerSocket(DEFAULT_PORT).also {
@@ -171,15 +219,172 @@ class MdnsWifiTransport(
             // 4. Start discovering nearby mDNS services
             discoverServices()
 
-            // 5. Start background stale peer pruner loop
+            // 5. Watch Wi-Fi/Hotspot transitions to refresh NSD and trigger SoftAP gateway probing
+            registerWifiNetworkCallback()
+
+            // 6. Start background stale peer pruner loop
             startStalePeerPruner()
 
-            // 6. If running inside an emulator, start proactive host bridge probe loop
+            // 7. On emulator use host bridge; on real hardware probe SoftAP gateway when mDNS multicast is isolated
             if (isEmulator) {
                 startEmulatorBridgeLoop()
+            } else {
+                startHotspotGatewayProbeLoop()
             }
         } catch (e: Exception) {
             Log.e(tag, "Failed to start MdnsWifiTransport: ${e.message}", e)
+        }
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            if (multicastLock == null) {
+                multicastLock = wifiManager.createMulticastLock("MySocialMdnsLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+                Log.i(tag, "Acquired Wi-Fi MulticastLock for mDNS discovery")
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "Unable to acquire MulticastLock: ${e.message}")
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+                Log.i(tag, "Released Wi-Fi MulticastLock")
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "Error releasing MulticastLock: ${e.message}")
+        } finally {
+            multicastLock = null
+        }
+    }
+
+    private fun registerWifiNetworkCallback() {
+        if (wifiNetworkCallback != null) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!isRunning.get()) return
+                Log.i(tag, "Wi-Fi network available; refreshing mDNS & probing hotspot gateway")
+                acquireMulticastLock()
+                scope.launch(Dispatchers.IO) {
+                    delay(500L)
+                    if (!isRunning.get()) return@launch
+                    if (!isServiceRegistered.get()) {
+                        registerNsdService()
+                    }
+                    if (!isDiscoveryActive.get()) {
+                        discoverServices()
+                    }
+                    if (!isEmulator) {
+                        probeHotspotGatewayOnce()
+                    }
+                }
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+            wifiNetworkCallback = callback
+        } catch (e: Exception) {
+            Log.w(tag, "Could not register Wi-Fi NetworkCallback: ${e.message}")
+        }
+    }
+
+    private fun unregisterWifiNetworkCallback() {
+        val callback = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(callback)
+        } catch (_: Exception) {}
+    }
+
+    private fun findWifiGatewayIp(): String? {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                val activeNet = cm.activeNetwork
+                if (activeNet != null) {
+                    val caps = cm.getNetworkCapabilities(activeNet)
+                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                        val routes = cm.getLinkProperties(activeNet)?.routes.orEmpty()
+                        val gw = routes.firstOrNull { route ->
+                            route.isDefaultRoute && route.gateway is Inet4Address && route.gateway?.isLoopbackAddress == false
+                        }?.gateway?.hostAddress
+                        if (!gw.isNullOrBlank()) return gw
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return try {
+            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val gwInt = wifiManager?.dhcpInfo?.gateway ?: 0
+            dhcpIntToIpv4(gwInt)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startHotspotGatewayProbeLoop() {
+        hotspotProbeJob?.cancel()
+        hotspotProbeJob = scope.launch(Dispatchers.IO) {
+            delay(1200L)
+            while (isActive && isRunning.get()) {
+                probeHotspotGatewayOnce()
+                val intervalSec = appSettings?.syncIntervalSeconds?.value ?: 10
+                val intervalMs = (intervalSec.toLong() * 1000L).coerceAtLeast(6000L)
+                delay(intervalMs)
+            }
+        }
+    }
+
+    private fun probeHotspotGatewayOnce() {
+        if (!isRunning.get() || isEmulator) return
+        val gatewayIp = findWifiGatewayIp() ?: return
+        if (isLocalIpAddress(gatewayIp)) return
+        val alreadyKnown = _peersMap.values.any { it.hostAddress == gatewayIp && !it.isSyncing }
+        val peerKey = "$gatewayIp:$DEFAULT_PORT"
+        if (alreadyKnown) {
+            // Re-sync existing known gateway peer smoothly via normal path
+            val peer = _peersMap.values.firstOrNull { it.hostAddress == gatewayIp } ?: return
+            triggerOutboundSync(gatewayIp, peer.port ?: DEFAULT_PORT, peer.peerId, peer.peerName)
+            return
+        }
+        if (!activeSyncPeers.add(peerKey)) return
+        scope.launch(Dispatchers.IO) {
+            var connection: StreamPeerConnection? = null
+            try {
+                val socket = Socket()
+                socket.tcpNoDelay = true
+                // Short probe timeout so router gateways that aren't MySocial fail fast without blocking
+                socket.connect(java.net.InetSocketAddress(gatewayIp, DEFAULT_PORT), 900)
+                Log.i(tag, "Hotspot/LAN gateway probe reached MySocial host at $gatewayIp:$DEFAULT_PORT")
+                val tempId = "direct_${gatewayIp.replace(".", "_")}"
+                connection = StreamPeerConnection(
+                    peerId = tempId,
+                    peerName = "Nearby Hotspot Host ($gatewayIp)",
+                    transportType = TransportType.MDNS_WIFI,
+                    socket = socket
+                )
+                syncEngine.syncWithPeer(connection)
+            } catch (_: Exception) {
+                // Normal when connected to a regular router gateway instead of a MySocial hotspot host
+            } finally {
+                try { connection?.close() } catch (_: Exception) {}
+                activeSyncPeers.remove(peerKey)
+            }
         }
     }
 
@@ -236,8 +441,13 @@ class MdnsWifiTransport(
         emulatorBridgeJob?.cancel()
         emulatorBridgeJob = null
 
+        hotspotProbeJob?.cancel()
+        hotspotProbeJob = null
+
+        unregisterWifiNetworkCallback()
         safeStopDiscovery()
         safeUnregisterService()
+        releaseMulticastLock()
 
         resolveQueue.clear()
         isResolving.set(false)
@@ -258,6 +468,20 @@ class MdnsWifiTransport(
         activeInboundCount.set(0)
         _peersMap.clear()
         _discoveredPeers.value = emptyList()
+    }
+
+    fun refreshDiscoveryIfNeeded() {
+        if (!isRunning.get()) return
+        acquireMulticastLock()
+        if (!isServiceRegistered.get()) {
+            registerNsdService()
+        }
+        if (!isDiscoveryActive.get()) {
+            discoverServices()
+        }
+        if (!isEmulator) {
+            probeHotspotGatewayOnce()
+        }
     }
 
     /**
@@ -605,6 +829,14 @@ class MdnsWifiTransport(
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 isServiceRegistered.set(false)
                 Log.e(tag, "NSD Service registration failed with errorCode: $errorCode")
+                if (isRunning.get()) {
+                    scope.launch {
+                        delay(2000L)
+                        if (isRunning.get() && !isServiceRegistered.get()) {
+                            registerNsdService()
+                        }
+                    }
+                }
             }
 
             override fun onServiceUnregistered(arg0: NsdServiceInfo) {
@@ -678,6 +910,14 @@ class MdnsWifiTransport(
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 isDiscoveryActive.set(false)
                 Log.e(tag, "NSD Start discovery failed with error: $errorCode")
+                if (isRunning.get()) {
+                    scope.launch {
+                        delay(2000L)
+                        if (isRunning.get() && !isDiscoveryActive.get()) {
+                            discoverServices()
+                        }
+                    }
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -748,8 +988,12 @@ class MdnsWifiTransport(
 
     @Suppress("DEPRECATION")
     private fun handleResolvedPeer(resolved: NsdServiceInfo) {
-        val host: InetAddress = resolved.host ?: return
-        val hostAddress = host.hostAddress ?: return
+        val candidateAddresses: List<InetAddress> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            resolved.hostAddresses
+        } else {
+            emptyList()
+        }
+        val hostAddress = selectPreferredHostAddress(candidateAddresses, resolved.host) ?: return
         val port = resolved.port
 
         if (isLocalIpAddress(hostAddress)) {

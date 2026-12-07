@@ -179,13 +179,18 @@ class MeshSyncService : Service() {
             scope = serviceScope
         ).also { it.start() }
 
-        // Wi-Fi Aware (NAN) Transport
+        // Wi-Fi Aware (NAN) Transport (discovery hint triggers immediate BLE/Wi-Fi sync; does not spoof active data sockets)
         wifiAwareTransport = com.mysocial.mesh.transport.WifiAwareTransport(
             context = this,
             myAuthorId = cryptoManager.authorId,
             myDisplayName = initialName,
             scope = serviceScope
-        ).also { it.start() }
+        ).also { nan ->
+            nan.onPeerDiscovered = {
+                forceSyncAll()
+            }
+            nan.start()
+        }
 
         // Cross-platform iOS Companion Bridge
         iosBridge = com.mysocial.mesh.ios.IosCompanionBridge(serviceScope).also { it.start() }
@@ -320,10 +325,11 @@ class MeshSyncService : Service() {
         }
 
         // Observe combined peers and update foreground notification
+        // Note: Wi-Fi Aware NAN discovery is discovery-only (no data plane) so we exclude non-routable NAN peers
+        // to avoid false "Active now / Connected" status on phones without a real Wi-Fi/BLE link.
         serviceScope.launch {
             val wifiPeers = wifiTransport?.discoveredPeers ?: MutableStateFlow(emptyList())
             val blePeers = bleTransport?.discoveredPeers ?: MutableStateFlow(emptyList())
-            val nanPeers = wifiAwareTransport?.discoveredPeers ?: MutableStateFlow(emptyList())
             val iosPeers = iosBridge?.connectedIosPeers ?: MutableStateFlow(emptyList())
             val ticker = kotlinx.coroutines.flow.flow {
                 while (isActive) {
@@ -337,8 +343,8 @@ class MeshSyncService : Service() {
             var lastPostCountQueryTime = 0L
             var wasPeersEmpty = true
 
-            combine(wifiPeers, blePeers, nanPeers, iosPeers, ticker) { w, b, n, i, now ->
-                val base = (w + b + n + i)
+            combine(wifiPeers, blePeers, iosPeers, ticker) { w, b, i, now ->
+                val base = (w + b + i)
                     .filter { now - it.lastSeenTimestamp <= 45_000L }
                     .distinctBy { it.peerId }
                 val loraBridge = com.mysocial.mesh.lora.LoraCompanionBridge.getInstance(this@MeshSyncService)
@@ -465,11 +471,38 @@ class MeshSyncService : Service() {
 
     fun broadcastVoiceCallSignal(signal: com.mysocial.mesh.model.VoiceCallSignalPayload) {
         wifiTransport?.broadcastVoiceCallSignal(signal)
+        val targetPeerId = if (signal.recipientAuthorId == cryptoManager.authorId) {
+            signal.callerAuthorId
+        } else {
+            signal.recipientAuthorId
+        }
+        bleTransport?.forceSync(targetPeerId)
     }
 
     fun forceSyncPeer(peerId: String) {
         wifiTransport?.forceSync(peerId)
         bleTransport?.forceSync(peerId)
+    }
+
+    fun refreshTransportsAndPermissions() {
+        if (!_isMeshActive.value) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasMicPermission = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMicPermission) {
+                try {
+                    val fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    startForeground(NOTIFICATION_ID, buildNotification("Connected to MySocial Mesh"), fgsType)
+                } catch (e: Exception) {
+                    Log.w(tag, "Could not upgrade foreground service type with microphone: ${e.message}")
+                }
+            }
+        }
+        bleTransport?.retryStartIfNeeded()
+        wifiTransport?.refreshDiscoveryIfNeeded()
     }
 
     fun forceSyncAll() {

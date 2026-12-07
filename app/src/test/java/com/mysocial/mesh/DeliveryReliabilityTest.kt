@@ -2,16 +2,20 @@ package com.mysocial.mesh
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.mysocial.mesh.call.BleVoiceCallManager
 import com.mysocial.mesh.crypto.CryptoManager
 import com.mysocial.mesh.data.LogValidator
 import com.mysocial.mesh.data.MeshDatabase
 import com.mysocial.mesh.data.MeshRepository
 import com.mysocial.mesh.data.ValidationResult
+import com.mysocial.mesh.emergency.PttWalkieTalkieManager
 import com.mysocial.mesh.model.ContentType
 import com.mysocial.mesh.model.LogEntry
 import com.mysocial.mesh.model.PostPayload
 import com.mysocial.mesh.protocol.GossipSyncEngine
 import com.mysocial.mesh.protocol.MemoryPeerConnection
+import com.mysocial.mesh.transport.MdnsWifiTransport
+import com.mysocial.mesh.utils.OfflineApkServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -156,5 +160,60 @@ class DeliveryReliabilityTest {
 
         val validation = LogValidator.validate(conflictingEntry, dbA)
         assertTrue("LogValidator must reject conflicting entry at sequence 2", validation is ValidationResult.Invalid)
+    }
+
+    @Test
+    fun testSelectPreferredHostAddressPrefersIpv4OverLinkLocalIpv6() {
+        val rawLinkLocalV6 = byteArrayOf(
+            0xFE.toByte(), 0x80.toByte(), 0, 0, 0, 0, 0, 0,
+            0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F, 0x70, 0x80.toByte()
+        )
+        val linkLocalV6 = java.net.Inet6Address.getByAddress("fe80::1a2b:3c4d:5e6f:7080", rawLinkLocalV6, 0)
+        val ipv4Lan = java.net.InetAddress.getByName("192.168.43.1")
+        val selected = MdnsWifiTransport.selectPreferredHostAddress(
+            addresses = listOf(linkLocalV6, ipv4Lan),
+            fallbackHost = linkLocalV6
+        )
+        assertEquals("192.168.43.1", selected)
+        assertEquals("192.168.43.1", MdnsWifiTransport.dhcpIntToIpv4(0x012BA8C0))
+        assertEquals(null, MdnsWifiTransport.dhcpIntToIpv4(0))
+    }
+
+    @Test
+    fun testOfflineApkServerExcludesCellularAndSelectsHotspotOrWifiIpv4() {
+        val onlyCellular = listOf("rmnet_data0" to "10.88.14.2", "tun0" to "10.0.0.1")
+        assertEquals(null, OfflineApkServer.selectBestLocalIpv4(onlyCellular))
+
+        val mixedInterfaces = listOf(
+            "rmnet_data0" to "10.88.14.2",
+            "eth0" to "192.168.1.50",
+            "ap0" to "192.168.43.1"
+        )
+        assertEquals("192.168.43.1", OfflineApkServer.selectBestLocalIpv4(mixedInterfaces))
+    }
+
+    @Test
+    fun testVoiceCallResolvesUnpairedDiscoveredBleAddressesFirst() {
+        val candidates = BleVoiceCallManager.resolveCandidateBleAddresses(
+            resolvedPeerMac = "AA:BB:CC:DD:EE:FF",
+            bondedAddresses = listOf("11:22:33:44:55:66", "AA:BB:CC:DD:EE:FF", "invalid")
+        )
+        assertEquals(listOf("AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"), candidates)
+    }
+
+    @Test
+    fun testPttAbortsCleanlyWithoutSyntheticBeepWhenSimulatedFallbackDisabled() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ptt = PttWalkieTalkieManager(
+            context = context,
+            cryptoManager = cryptoA,
+            syncEngine = engineA
+        )
+        ptt.startRecording(allowSimulatedFallback = false)
+        assertEquals(false, ptt.isRecording.value)
+        assertTrue(!ptt.recordingError.value.isNullOrBlank())
+
+        val result = ptt.stopAndBroadcast(displayName = "Alice")
+        assertTrue("PTT stopAndBroadcast must fail cleanly instead of sending fake tones", result.isFailure)
     }
 }

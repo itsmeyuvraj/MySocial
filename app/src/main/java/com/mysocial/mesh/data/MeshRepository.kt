@@ -113,6 +113,21 @@ class MeshRepository(
                         }
                     }
                 }
+                val localProfile = db.profileDao().getProfile(cryptoManager.authorId)
+                if (localProfile != null && localProfile.displayName.isNotBlank() &&
+                    localProfile.displayName != "User" && localProfile.displayName != "MeshPeer"
+                ) {
+                    syncEngine.myDisplayName = localProfile.displayName
+                }
+                repoScope.launch(Dispatchers.IO) {
+                    db.profileDao().observeProfile(cryptoManager.authorId).collect { updated ->
+                        if (updated != null && updated.displayName.isNotBlank() &&
+                            updated.displayName != "User" && updated.displayName != "MeshPeer"
+                        ) {
+                            syncEngine.myDisplayName = updated.displayName
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.w("MeshRepository", "Failed to sanitize placeholder profiles: ${e.message}")
             }
@@ -175,6 +190,18 @@ class MeshRepository(
             }.also { manager ->
                 manager.onVoiceCallBroadcast = { signal ->
                     onVoiceCallBroadcast?.invoke(signal)
+                }
+                manager.resolvePeerBleAddress = { peerAuthorId ->
+                    _discoveredPeers.value.firstOrNull { p ->
+                        p.peerId.equals(peerAuthorId, ignoreCase = true) &&
+                            p.transportType == com.mysocial.mesh.protocol.TransportType.BLE
+                    }?.hostAddress
+                }
+                manager.resolvePeerWifiAddress = { peerAuthorId ->
+                    _discoveredPeers.value.firstOrNull { p ->
+                        p.peerId.equals(peerAuthorId, ignoreCase = true) &&
+                            p.transportType == com.mysocial.mesh.protocol.TransportType.MDNS_WIFI
+                    }?.hostAddress
                 }
             }
         }

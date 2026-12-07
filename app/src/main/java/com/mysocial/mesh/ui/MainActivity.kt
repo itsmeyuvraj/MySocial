@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
     ) { _: Map<String, Boolean> ->
         checkPermissions()
         startMeshSyncService()
+        syncService?.refreshTransportsAndPermissions()
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -400,6 +401,18 @@ class MainActivity : ComponentActivity() {
         MeshSyncService.start(this)
         val intent = Intent(this, MeshSyncService::class.java)
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkPermissions()
+        if (repository.appSettings?.hasCompletedOnboarding?.value == true) {
+            if (!isBound) {
+                startMeshSyncService()
+            } else {
+                syncService?.refreshTransportsAndPermissions()
+            }
+        }
     }
 
     override fun onDestroy() {

@@ -58,6 +58,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.net.wifi.WifiManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -96,6 +100,24 @@ fun RadarScreen(
     val followedAuthorIds by viewModel.followedAuthorIds.collectAsState()
     val verifiedAuthorIds by viewModel.verifiedAuthorIds.collectAsState()
     val myProfile by viewModel.myProfile.collectAsState()
+
+    val context = LocalContext.current
+    val isBluetoothOn = remember(peers.size) {
+        try {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter?.isEnabled == true
+        } catch (_: Exception) {
+            true
+        }
+    }
+    val isWifiOn = remember(peers.size) {
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.isWifiEnabled == true
+        } catch (_: Exception) {
+            true
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -149,7 +171,16 @@ fun RadarScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "When other phones with MySocial are close by, they will appear on the radar above and connect automatically.",
+                                text = when {
+                                    !isBluetoothOn && !isWifiOn ->
+                                        "Turn on Bluetooth and Wi-Fi (or connect to a friend's Hotspot) to discover nearby phones offline."
+                                    !isBluetoothOn ->
+                                        "Bluetooth is off. Turn on Bluetooth so nearby phones can discover you even without Wi-Fi."
+                                    !isWifiOn ->
+                                        "Scanning via Bluetooth LE. Connect to the same Wi-Fi or Hotspot for faster photo and voice sync."
+                                    else ->
+                                        "When other phones with MySocial are close by, they will appear on the radar above and connect automatically."
+                                },
                                 color = FbTextSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,

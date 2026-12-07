@@ -176,6 +176,17 @@ class PttWalkieTalkieManager(
     private val _lastReceivedBurst = MutableStateFlow<PttVoiceBurstPayload?>(null)
     val lastReceivedBurst: StateFlow<PttVoiceBurstPayload?> = _lastReceivedBurst.asStateFlow()
 
+    private val _recordingError = MutableStateFlow<String?>(null)
+    val recordingError: StateFlow<String?> = _recordingError.asStateFlow()
+
+    fun clearRecordingError() {
+        _recordingError.value = null
+    }
+
+    private fun isRobolectricEnvironment(): Boolean {
+        return android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    }
+
     private var recordingJob: Job? = null
     private var recordedBytesStream: ByteArrayOutputStream? = null
     private var recordingStartTime = 0L
@@ -188,9 +199,24 @@ class PttWalkieTalkieManager(
 
     /**
      * Starts recording audio from the microphone with hardware AGC / voice communication profile.
+     * On real hardware, missing permission or mic initialization failure sets [recordingError]
+     * instead of silently broadcasting synthetic tones.
      */
-    fun startRecording() {
+    fun startRecording(allowSimulatedFallback: Boolean = isRobolectricEnvironment()) {
         if (_isRecording.value) return
+        _recordingError.value = null
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasPermission && !allowSimulatedFallback) {
+            Log.w(TAG, "RECORD_AUDIO permission not granted for PTT Walkie-Talkie")
+            _recordingError.value = "Microphone permission required for Walkie-Talkie"
+            _isRecording.value = false
+            return
+        }
+
         requestTransientFocus(isRecording = true)
         _isRecording.value = true
         recordingStartTime = System.currentTimeMillis()
@@ -198,20 +224,15 @@ class PttWalkieTalkieManager(
 
         recordingJob = scope.launch(Dispatchers.IO) {
             try {
-                val hasPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    android.Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-
                 if (!hasPermission) {
-                    Log.w(TAG, "RECORD_AUDIO permission not granted, falling back to simulated capture")
+                    Log.w(TAG, "RECORD_AUDIO permission not granted in test harness, using simulated capture")
                     simulateAudioCapture()
                     return@launch
                 }
 
                 val bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
                 val effectiveBufferSize = bufferSize.coerceAtLeast(4096)
-                val buffer = ByteArray(effectiveBufferSize)
+                val readChunk = ByteArray(1280.coerceAtMost(effectiveBufferSize))
 
                 var record: AudioRecord? = null
                 // 1. Try VOICE_COMMUNICATION for hardware AGC and noise suppression
@@ -229,6 +250,7 @@ class PttWalkieTalkieManager(
 
                 // 2. Fallback to standard MIC if uninitialized
                 if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                    try { record?.release() } catch (_: Exception) {}
                     record = AudioRecord(
                         MediaRecorder.AudioSource.MIC,
                         SAMPLE_RATE,
@@ -248,18 +270,31 @@ class PttWalkieTalkieManager(
                             _isRecording.value = false
                             break
                         }
-                        val read = record.read(buffer, 0, buffer.size)
+                        val read = record.read(readChunk, 0, readChunk.size)
                         if (read > 0) {
-                            recordedBytesStream?.write(buffer, 0, read)
+                            recordedBytesStream?.write(readChunk, 0, read)
                         }
                     }
                 } else {
-                    Log.w(TAG, "AudioRecord failed to initialize, falling back to simulated capture")
-                    simulateAudioCapture()
+                    try { record.release() } catch (_: Exception) {}
+                    if (allowSimulatedFallback) {
+                        Log.w(TAG, "AudioRecord failed to initialize in test harness, using simulated capture")
+                        simulateAudioCapture()
+                    } else {
+                        Log.w(TAG, "AudioRecord failed to initialize on device")
+                        _recordingError.value = "Microphone is unavailable or in use"
+                        _isRecording.value = false
+                    }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Microphone recording error, using fallback buffer: ${e.message}")
-                simulateAudioCapture()
+                if (allowSimulatedFallback) {
+                    Log.w(TAG, "Microphone recording error in test harness, using simulated capture: ${e.message}")
+                    simulateAudioCapture()
+                } else {
+                    Log.w(TAG, "Microphone recording error: ${e.message}")
+                    _recordingError.value = "Could not record audio: ${e.message ?: "mic error"}"
+                    _isRecording.value = false
+                }
             } finally {
                 try {
                     activeAudioRecord?.stop()
@@ -327,11 +362,15 @@ class PttWalkieTalkieManager(
         val durationMs = System.currentTimeMillis() - recordingStartTime
         recordedBytesStream = null
 
-        if (rawAudio.isEmpty() && durationMs < 200) {
-            return@withContext Result.failure(IllegalArgumentException("Voice burst too short"))
+        val err = _recordingError.value
+        if (err != null) {
+            return@withContext Result.failure(IllegalStateException(err))
         }
-
-        val effectiveAudio = if (rawAudio.isNotEmpty()) rawAudio else ByteArray(1600)
+        if (rawAudio.isEmpty()) {
+            val msg = if (durationMs < 200) "Hold button longer to talk" else "No audio captured from microphone"
+            return@withContext Result.failure(IllegalArgumentException(msg))
+        }
+        val effectiveAudio = rawAudio
         // Normalize and amplify PCM audio before broadcasting
         val amplifiedAudio = amplifyPcm(effectiveAudio, maxGain = 8.0f, targetPeak = 29500)
         val audioBase64 = Base64.encodeToString(amplifiedAudio, Base64.NO_WRAP)

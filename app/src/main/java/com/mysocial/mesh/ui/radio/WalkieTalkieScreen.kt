@@ -1,6 +1,14 @@
 package com.mysocial.mesh.ui.radio
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.text.format.DateUtils
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -80,11 +88,27 @@ fun WalkieTalkieScreen(
     val isRecording by viewModel.isRecording.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val lastReceivedBurst by viewModel.lastReceivedBurst.collectAsState()
+    val recordingError by viewModel.recordingError.collectAsState()
     val peersCount by viewModel.discoveredPeersCount.collectAsState()
     val bursts by viewModel.voiceBursts.collectAsState()
 
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var showClearDialog by remember { mutableStateOf(false) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(context, "Microphone permission is required for Walkie-Talkie", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(recordingError) {
+        val err = recordingError ?: return@LaunchedEffect
+        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+        viewModel.clearRecordingError()
+    }
 
     Box(
         modifier = modifier
@@ -121,12 +145,22 @@ fun WalkieTalkieScreen(
                     isRecording = isRecording,
                     isPlaying = isPlaying,
                     onStartPtt = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.startPtt()
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasMic) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.startPtt()
+                        }
                     },
                     onStopPtt = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.stopPtt()
+                        if (isRecording) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.stopPtt()
+                        }
                     }
                 )
             }

@@ -159,28 +159,79 @@ class OfflineApkServer(private val context: Context) {
         const val MAX_CONCURRENT_CLIENTS = 4
         const val SOCKET_TIMEOUT_MS = 15_000
 
+        private val IGNORED_INTERFACE_PREFIXES = listOf(
+            "rmnet", "ccmni", "pdp", "tun", "ppp", "clat", "v4-rmnet", "dummy", "lo"
+        )
+        private val PREFERRED_WIFI_PREFIXES = listOf(
+            "ap", "swlan", "wlan", "wifi", "p2p"
+        )
+        private val SECONDARY_LAN_PREFIXES = listOf(
+            "eth", "en", "rndis", "usb"
+        )
+
+        internal fun isPrivateLanIpv4(host: String): Boolean {
+            val parts = host.split(".")
+            if (parts.size != 4) return false
+            val a = parts[0].toIntOrNull() ?: return false
+            val b = parts[1].toIntOrNull() ?: return false
+            return when {
+                a == 10 -> true
+                a == 192 && b == 168 -> true
+                a == 172 && b in 16..31 -> true
+                else -> false
+            }
+        }
+
+        internal fun selectBestLocalIpv4(candidates: List<Pair<String, String>>): String? {
+            val filtered = candidates.filter { (ifaceRaw, host) ->
+                val iface = ifaceRaw.lowercase()
+                host.isNotBlank() &&
+                    !host.startsWith("127.") &&
+                    !host.startsWith("169.254.") &&
+                    host != "0.0.0.0" &&
+                    IGNORED_INTERFACE_PREFIXES.none { iface.startsWith(it) }
+            }
+            if (filtered.isEmpty()) return null
+
+            // Priority 1: SoftAP Hotspot or Wi-Fi LAN interface
+            filtered.firstOrNull { (iface, host) ->
+                val lower = iface.lowercase()
+                PREFERRED_WIFI_PREFIXES.any { lower.startsWith(it) } && isPrivateLanIpv4(host)
+            }?.let { return it.second }
+
+            filtered.firstOrNull { (iface, _) ->
+                val lower = iface.lowercase()
+                PREFERRED_WIFI_PREFIXES.any { lower.startsWith(it) }
+            }?.let { return it.second }
+
+            // Priority 2: Ethernet / USB tethering LAN interface
+            filtered.firstOrNull { (iface, _) ->
+                val lower = iface.lowercase()
+                SECONDARY_LAN_PREFIXES.any { lower.startsWith(it) }
+            }?.let { return it.second }
+
+            // Priority 3: Any other private LAN IPv4 (never cellular/VPN since filtered out above)
+            return filtered.firstOrNull { (_, host) -> isPrivateLanIpv4(host) }?.second
+                ?: filtered.firstOrNull()?.second
+        }
+
         fun findLocalIpAddress(): String? {
-            try {
+            return try {
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-                var fallbackIp: String? = null
+                val candidates = mutableListOf<Pair<String, String>>()
                 for (iface in interfaces) {
                     if (iface.isLoopback || !iface.isUp) continue
+                    val name = iface.name ?: ""
                     for (addr in iface.inetAddresses) {
-                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                             val host = addr.hostAddress ?: continue
-                            // Prioritize hotspot/wlan interfaces
-                            if (iface.name.startsWith("wlan") || iface.name.startsWith("ap") || iface.name.startsWith("swlan")) {
-                                return host
-                            }
-                            if (fallbackIp == null) {
-                                fallbackIp = host
-                            }
+                            candidates.add(name to host)
                         }
                     }
                 }
-                return fallbackIp
+                selectBestLocalIpv4(candidates)
             } catch (_: Exception) {
-                return null
+                null
             }
         }
     }

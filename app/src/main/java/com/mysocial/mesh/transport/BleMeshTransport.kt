@@ -86,11 +86,17 @@ class BleMeshTransport(
 ) {
     private val tag = "BleMeshTransport"
 
+    private data class PendingBleTarget(
+        val device: BluetoothDevice,
+        val peerId: String,
+        val advertisedSeq: Long
+    )
+
     private val isRunning = AtomicBoolean(false)
     private val isStartedDesired = AtomicBoolean(false)
     private var btStateReceiver: android.content.BroadcastReceiver? = null
     private val activeSyncDevices = ConcurrentHashMap.newKeySet<String>()
-    private val pendingSyncDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private val pendingSyncDevices = ConcurrentHashMap<String, PendingBleTarget>()
     private val lastSyncAttempt = ConcurrentHashMap<String, Long>()
     private val lastEmittedTimes = ConcurrentHashMap<String, Long>()
     private val lastRssiMap = ConcurrentHashMap<String, Int>()
@@ -131,6 +137,14 @@ class BleMeshTransport(
         private const val PEER_UPDATE_THROTTLE_MS = 2_000L
         private const val GATT_CONNECT_TIMEOUT_MS = 15_000L
         private const val MAX_CONCURRENT_BLE_SYNC = 2
+        private const val MAX_CONNECTABLE_EXT_ADV_SERVICE_DATA = 180
+        private const val COMPACT_EXT_ADV_SERVICE_DATA = 96
+    }
+
+    fun getPeerBleAddress(authorId: String): String? {
+        val peer = _peersMap[authorId]
+            ?: _peersMap.values.firstOrNull { it.peerId.equals(authorId, ignoreCase = true) }
+        return peer?.hostAddress?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) }
     }
 
     private val bluetoothManager: BluetoothManager? by lazy {
@@ -194,6 +208,14 @@ class BleMeshTransport(
         isStartedDesired.set(true)
         registerBtStateReceiver()
         startRadioStack()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun retryStartIfNeeded() {
+        if (isStartedDesired.get() && !isRunning.get() && bluetoothAdapter?.isEnabled == true) {
+            Log.i(tag, "Retrying BLE radio stack initialization after permission/radio update")
+            startRadioStack()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -428,7 +450,7 @@ class BleMeshTransport(
      * and falls back to legacy advertising if extended advertising sets are not supported.
      */
     @SuppressLint("MissingPermission")
-    private fun startExtendedAdvertising(prefer1MPhy: Boolean = false) {
+    private fun startExtendedAdvertising(prefer1MPhy: Boolean = false, compactPayload: Boolean = false) {
         val adv = advertiser ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             startLegacyAdvertising()
@@ -450,7 +472,9 @@ class BleMeshTransport(
             .setSecondaryPhy(secondaryPhy)
             .build()
 
-        val payloadBytes = buildExtendedPayloadBytes()
+        val payloadBytes = buildExtendedPayloadBytes(
+            if (compactPayload) COMPACT_EXT_ADV_SERVICE_DATA else null
+        )
 
         val data = AdvertiseData.Builder()
             .addServiceUuid(ParcelUuid(SERVICE_UUID))
@@ -469,14 +493,17 @@ class BleMeshTransport(
                     currentAdvertisingSet = advertisingSet
                     isExtendedAdvertisingActive = true
                     val phyName = if (secondaryPhy == BluetoothDevice.PHY_LE_2M) "2M PHY" else "1M PHY"
-                    Log.i(tag, "BLE 5.0 Extended Advertising started successfully (PHY=$phyName, txPower=$txPower dBm, payload=${payloadBytes.size} bytes)")
+                    Log.i(tag, "BLE 5.0 Extended Advertising started successfully (PHY=$phyName, compact=$compactPayload, txPower=$txPower dBm, payload=${payloadBytes.size} bytes)")
                 } else {
-                    Log.w(tag, "Extended Advertising start failed with status $status (secondaryPhy=$secondaryPhy).")
+                    Log.w(tag, "Extended Advertising start failed with status $status (secondaryPhy=$secondaryPhy, compact=$compactPayload).")
                     currentAdvertisingSet = null
                     isExtendedAdvertisingActive = false
-                    if (secondaryPhy == BluetoothDevice.PHY_LE_2M) {
+                    if (status == AdvertisingSetCallback.ADVERTISE_FAILED_DATA_TOO_LARGE && !compactPayload) {
+                        Log.i(tag, "Retrying BLE Extended Advertising with compact payload")
+                        startExtendedAdvertising(prefer1MPhy = prefer1MPhy, compactPayload = true)
+                    } else if (secondaryPhy == BluetoothDevice.PHY_LE_2M) {
                         Log.i(tag, "Retrying BLE Extended Advertising with secondary 1M PHY fallback")
-                        startExtendedAdvertising(prefer1MPhy = true)
+                        startExtendedAdvertising(prefer1MPhy = true, compactPayload = compactPayload)
                     } else {
                         Log.w(tag, "Extended Advertising on 1M PHY also failed. Falling back to legacy advertising.")
                         startLegacyAdvertising()
@@ -514,7 +541,7 @@ class BleMeshTransport(
             advertisingSetCallback = null
             if (secondaryPhy == BluetoothDevice.PHY_LE_2M) {
                 Log.i(tag, "Retrying BLE Extended Advertising with secondary 1M PHY fallback after exception")
-                startExtendedAdvertising(prefer1MPhy = true)
+                startExtendedAdvertising(prefer1MPhy = true, compactPayload = compactPayload)
             } else {
                 startLegacyAdvertising()
             }
@@ -566,7 +593,7 @@ class BleMeshTransport(
     /**
      * Builds the high-throughput broadcast payload containing identity, capabilities, and data.
      */
-    private fun buildExtendedPayloadBytes(): ByteArray {
+    private fun buildExtendedPayloadBytes(maxOverrideBytes: Int? = null): ByteArray {
         val pubKeyBytes = try {
             CryptoManager.extractPublicKeyBytes(localAuthorId)
         } catch (_: Exception) {
@@ -584,8 +611,8 @@ class BleMeshTransport(
             supports2MPhy = is2MPhySupported
         )
 
-        val maxAdvLimit = if (isExtendedAdvertisingSupported) {
-            (maxAdvertisingDataLength - 48).coerceAtLeast(31)
+        val maxAdvLimit = maxOverrideBytes ?: if (isExtendedAdvertisingSupported) {
+            minOf(maxAdvertisingDataLength - 48, MAX_CONNECTABLE_EXT_ADV_SERVICE_DATA).coerceAtLeast(31)
         } else {
             24
         }
@@ -775,8 +802,19 @@ class BleMeshTransport(
             ?: device.name?.takeIf { it.isNotBlank() }
             ?: defaultName
 
+        // Handle BLE Randomized Private Address (RPA) rotation: migrate cached sequence/cooldown/PSM
+        val existingPeer = _peersMap[resolvedAuthorId] ?: _peersMap[address]
+        val previousMac = existingPeer?.hostAddress
+        if (previousMac != null && previousMac != address) {
+            peerSequenceMap[previousMac]?.let { prevSeq ->
+                peerSequenceMap[resolvedAuthorId] = maxOf(peerSequenceMap[resolvedAuthorId] ?: 0L, prevSeq)
+            }
+            peerSequenceMap.remove(previousMac)
+            peerPsmMap.remove(previousMac)
+        }
+
         // Cache remote capabilities & fast-path port
-        extPayload?.l2capPsm?.let { psm ->
+        extPayload.l2capPsm?.let { psm ->
             peerPsmMap[address] = psm
             peerPsmMap[resolvedAuthorId] = psm
         }
@@ -794,18 +832,18 @@ class BleMeshTransport(
         }
 
         // Emit high-throughput broadcast data if present
-        extPayload?.broadcastData?.let { data ->
+        extPayload.broadcastData?.let { data ->
             if (data.isNotEmpty()) {
                 _broadcastDataFlow.tryEmit(resolvedAuthorId to data)
             }
         }
 
-        val lastEmitted = lastEmittedTimes[address] ?: 0L
-        val lastRssi = lastRssiMap[address] ?: (rssi - 100)
+        val cooldownKey = if (resolvedAuthorId != address) resolvedAuthorId else address
+        val lastEmitted = lastEmittedTimes[cooldownKey] ?: 0L
+        val lastRssi = lastRssiMap[cooldownKey] ?: (rssi - 100)
         val rssiChanged = kotlin.math.abs(rssi - lastRssi) >= RSSI_THROTTLE_DELTA_DBM
         val timeElapsed = (now - lastEmitted) >= PEER_UPDATE_THROTTLE_MS
 
-        val existingPeer = _peersMap[resolvedAuthorId] ?: _peersMap[address]
         if (existingPeer != null && !rssiChanged && !timeElapsed) {
             _peersMap[resolvedAuthorId] = existingPeer.copy(
                 lastSeenTimestamp = now,
@@ -813,12 +851,12 @@ class BleMeshTransport(
                 rssi = rssi,
                 isExtendedAdvertising = isExtended,
                 phyType = phyDescription,
-                l2capPsm = extPayload?.l2capPsm ?: existingPeer.l2capPsm,
-                latestSequence = extPayload?.latestSequence ?: existingPeer.latestSequence
+                l2capPsm = extPayload.l2capPsm ?: existingPeer.l2capPsm,
+                latestSequence = extPayload.latestSequence ?: existingPeer.latestSequence
             )
         } else {
-            lastEmittedTimes[address] = now
-            lastRssiMap[address] = rssi
+            lastEmittedTimes[cooldownKey] = now
+            lastRssiMap[cooldownKey] = rssi
             val peer = DiscoveredPeer(
                 peerId = resolvedAuthorId,
                 peerName = resolvedDisplayName,
@@ -828,8 +866,8 @@ class BleMeshTransport(
                 lastSeenTimestamp = now,
                 isExtendedAdvertising = isExtended,
                 phyType = phyDescription,
-                l2capPsm = extPayload?.l2capPsm,
-                latestSequence = extPayload?.latestSequence
+                l2capPsm = extPayload.l2capPsm,
+                latestSequence = extPayload.latestSequence
             )
             if (resolvedAuthorId != address) {
                 _peersMap.remove(address)
@@ -839,14 +877,19 @@ class BleMeshTransport(
         }
 
         // Connect and sync: immediate when newer sequence advertised, otherwise throttle by cooldown
-        val lastAttempt = lastSyncAttempt[address] ?: 0L
+        val lastAttempt = lastSyncAttempt[cooldownKey] ?: lastSyncAttempt[address] ?: 0L
         val shouldAttempt = hasNewerContent || (now - lastAttempt >= SYNC_COOLDOWN_MS)
 
         if (shouldAttempt) {
             if (hasNewerContent) {
                 Log.i(tag, "Immediate BLE sync triggered for $resolvedAuthorId: remote sequence advanced ($lastSyncedSeq -> $remoteSeq)")
             }
-            connectAndSync(device, urgent = hasNewerContent)
+            connectAndSync(
+                device = device,
+                urgent = hasNewerContent,
+                advertisedSeq = remoteSeq ?: 0L,
+                targetPeerId = resolvedAuthorId
+            )
         }
     }
 
@@ -930,24 +973,36 @@ class BleMeshTransport(
      * - Fallback: Connects via GATT, requests CONNECTION_PRIORITY_HIGH & 2M PHY, discovers PSM characteristic, then connects L2CAP
      */
     @SuppressLint("MissingPermission")
-    private fun connectAndSync(device: BluetoothDevice, urgent: Boolean = false) {
+    private fun connectAndSync(
+        device: BluetoothDevice,
+        urgent: Boolean = false,
+        advertisedSeq: Long = 0L,
+        targetPeerId: String? = null
+    ) {
         val address = device.address ?: return
         val now = System.currentTimeMillis()
+        val knownPsm = peerPsmMap[address] ?: targetPeerId?.let { peerPsmMap[it] }
+        val cachedPeer = _peersMap[address]
+            ?: targetPeerId?.let { _peersMap[it] }
+            ?: _peersMap.values.find { it.hostAddress == address || it.peerId == address }
+        val peerId = cachedPeer?.peerId ?: targetPeerId ?: address
+        val peerName = cachedPeer?.peerName ?: (device.name ?: "Nearby Friend")
 
-        // Crowd control & deduplication: queue if urgent/newer content when slot is busy instead of dropping
+        // Crowd control & deduplication: only queue newer sequence when busy (avoid back-to-back duplicate loops)
         if (activeSyncDevices.size >= MAX_CONCURRENT_BLE_SYNC || !activeSyncDevices.add(address)) {
-            if (urgent) {
-                pendingSyncDevices[address] = device
+            if (urgent && (advertisedSeq == 0L || advertisedSeq > (peerSequenceMap[peerId] ?: 0L))) {
+                val prev = pendingSyncDevices[address]
+                if (prev == null || advertisedSeq > prev.advertisedSeq || advertisedSeq == 0L) {
+                    pendingSyncDevices[address] = PendingBleTarget(device, peerId, advertisedSeq)
+                }
             }
             Log.d(tag, "BLE sync busy for $address (active=${activeSyncDevices.size}, urgent=$urgent)")
             return
         }
         lastSyncAttempt[address] = now
-
-        val knownPsm = peerPsmMap[address]
-        val cachedPeer = _peersMap[address] ?: _peersMap.values.find { it.hostAddress == address || it.peerId == address }
-        val peerId = cachedPeer?.peerId ?: address
-        val peerName = cachedPeer?.peerName ?: (device.name ?: "Nearby Friend")
+        if (peerId != address) {
+            lastSyncAttempt[peerId] = now
+        }
 
         updatePeerSyncStatus(address, true)
         updatePeerSyncStatus(peerId, true)
@@ -1012,25 +1067,27 @@ class BleMeshTransport(
         device: BluetoothDevice,
         address: String,
         peerId: String,
-        peerName: String
+        peerName: String,
+        retriedOn133: Boolean = false
     ) {
-        Log.i(tag, "Initiating BLE GATT discovery connection to $address")
+        Log.i(tag, "Initiating BLE GATT discovery connection to $address (retry=$retriedOn133)")
 
         scope.launch(Dispatchers.IO) {
             var gattClient: BluetoothGatt? = null
             var timeoutJob: Job? = null
             val discoveryStarted = AtomicBoolean(false)
             val handedOffToL2cap = AtomicBoolean(false)
+            val handedOffToRetry = AtomicBoolean(false)
             val gattSlotReleased = AtomicBoolean(false)
             fun releaseGattSlotOnce() {
-                if (gattSlotReleased.compareAndSet(false, true)) {
+                if (!handedOffToRetry.get() && gattSlotReleased.compareAndSet(false, true)) {
                     releaseBleSyncSlot(address, peerId)
                 }
             }
             try {
                 timeoutJob = scope.launch(Dispatchers.IO) {
                     delay(GATT_CONNECT_TIMEOUT_MS)
-                    if (!handedOffToL2cap.get() && activeSyncDevices.contains(address)) {
+                    if (!handedOffToL2cap.get() && !handedOffToRetry.get() && activeSyncDevices.contains(address)) {
                         Log.w(tag, "GATT connection watchdog timed out for $address, closing socket")
                         try {
                             gattClient?.disconnect()
@@ -1041,14 +1098,26 @@ class BleMeshTransport(
                     }
                 }
 
-                gattClient = device.connectGatt(context, false, object : BluetoothGattCallback() {
+                val gattCallback = object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                        if (handedOffToL2cap.get()) return
+                        if (handedOffToL2cap.get() || handedOffToRetry.get()) return
                         if (status != BluetoothGatt.GATT_SUCCESS) {
-                            Log.w(tag, "GATT connection failed with status $status for $address")
+                            Log.w(tag, "GATT connection failed with status $status for $address (retry=$retriedOn133)")
                             timeoutJob?.cancel()
                             try { gatt.close() } catch (_: Exception) {}
                             activeGattClients.remove(address)
+                            if (status == 133 && !retriedOn133 && isRunning.get()) {
+                                handedOffToRetry.set(true)
+                                scope.launch(Dispatchers.IO) {
+                                    delay(300L)
+                                    if (isRunning.get()) {
+                                        connectViaGattDiscovery(device, address, peerId, peerName, retriedOn133 = true)
+                                    } else {
+                                        releaseBleSyncSlot(address, peerId)
+                                    }
+                                }
+                                return
+                            }
                             releaseGattSlotOnce()
                             return
                         }
@@ -1202,7 +1271,9 @@ class BleMeshTransport(
                         activeGattClients.remove(address)
                         releaseGattSlotOnce()
                     }
-                })
+                }
+
+                gattClient = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
 
                 if (gattClient != null) {
                     activeGattClients[address] = gattClient
@@ -1237,15 +1308,46 @@ class BleMeshTransport(
         updatePeerSyncStatus(address, false)
         updatePeerSyncStatus(peerId, false)
 
-        val queuedSame = pendingSyncDevices.remove(address)
-        val nextDevice = queuedSame ?: pendingSyncDevices.entries.firstOrNull()?.let {
-            pendingSyncDevices.remove(it.key)
+        var nextTarget: PendingBleTarget? = pendingSyncDevices.remove(address)
+        while (nextTarget != null) {
+            val syncedSeq = maxOf(
+                peerSequenceMap[nextTarget.peerId] ?: 0L,
+                peerSequenceMap[nextTarget.device.address ?: ""] ?: 0L
+            )
+            if (nextTarget.advertisedSeq == 0L || nextTarget.advertisedSeq > syncedSeq) {
+                break
+            }
+            nextTarget = null
         }
-        if (nextDevice != null && isRunning.get()) {
+
+        if (nextTarget == null) {
+            val iter = pendingSyncDevices.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val candidate = entry.value
+                iter.remove()
+                val syncedSeq = maxOf(
+                    peerSequenceMap[candidate.peerId] ?: 0L,
+                    peerSequenceMap[entry.key] ?: 0L
+                )
+                if (candidate.advertisedSeq == 0L || candidate.advertisedSeq > syncedSeq) {
+                    nextTarget = candidate
+                    break
+                }
+            }
+        }
+
+        if (nextTarget != null && isRunning.get()) {
+            val targetToRun = nextTarget
             scope.launch(Dispatchers.IO) {
                 delay(150L)
                 if (isRunning.get()) {
-                    connectAndSync(nextDevice, urgent = true)
+                    connectAndSync(
+                        device = targetToRun.device,
+                        urgent = true,
+                        advertisedSeq = targetToRun.advertisedSeq,
+                        targetPeerId = targetToRun.peerId
+                    )
                 }
             }
         }

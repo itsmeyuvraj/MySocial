@@ -121,6 +121,8 @@ class BleVoiceCallManager(
     val isSpeakerphone: StateFlow<Boolean> = _isSpeakerphone.asStateFlow()
 
     var onVoiceCallBroadcast: ((VoiceCallSignalPayload) -> Unit)? = null
+    var resolvePeerBleAddress: ((peerAuthorId: String) -> String?)? = null
+    var resolvePeerWifiAddress: ((peerAuthorId: String) -> String?)? = null
 
     private var l2capServerSocket: BluetoothServerSocket? = null
     @Volatile var localL2capPsm: Int = 0
@@ -158,6 +160,22 @@ class BleVoiceCallManager(
         private const val DEFAULT_AUDIO_PORT = 42531
         private const val ADB_REVERSE_AUDIO_PORT = 42536
         private const val ADB_EMULATOR_TO_PHONE_AUDIO_PORT = 42541
+
+        internal fun resolveCandidateBleAddresses(
+            resolvedPeerMac: String?,
+            bondedAddresses: Collection<String>
+        ): List<String> {
+            val out = linkedSetOf<String>()
+            if (!resolvedPeerMac.isNullOrBlank() && BluetoothAdapter.checkBluetoothAddress(resolvedPeerMac)) {
+                out.add(resolvedPeerMac)
+            }
+            for (addr in bondedAddresses) {
+                if (addr.isNotBlank() && BluetoothAdapter.checkBluetoothAddress(addr)) {
+                    out.add(addr)
+                }
+            }
+            return out.toList()
+        }
     }
 
     private val bluetoothAdapter: BluetoothAdapter? by lazy {
@@ -685,15 +703,22 @@ class BleVoiceCallManager(
                 Log.d(tag, "Listener wait timeout reached (2.5s); attempting outbound connection as fallback.")
             }
 
-            // 1. Try Bluetooth L2CAP if available and permitted
+            // 1. Try Bluetooth L2CAP if available and permitted (discovered unpaired peer MAC first, then bonded fallback)
             if (targetL2capPsm > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && bluetoothAdapter != null) {
                 try {
-                    val bondedDevices = bluetoothAdapter?.bondedDevices ?: emptySet()
-                    for (device in bondedDevices) {
+                    val discoveredMac = resolvePeerBleAddress?.invoke(peerAuthorId)
+                    val bondedAddresses = try {
+                        bluetoothAdapter?.bondedDevices?.mapNotNull { it.address }.orEmpty()
+                    } catch (_: SecurityException) {
+                        emptyList()
+                    }
+                    val candidateMacs = resolveCandidateBleAddresses(discoveredMac, bondedAddresses)
+                    for (mac in candidateMacs) {
                         try {
+                            val device = bluetoothAdapter?.getRemoteDevice(mac) ?: continue
                             val btSocket = device.createInsecureL2capChannel(targetL2capPsm)
                             btSocket.connect()
-                            Log.i(tag, "Connected outgoing L2CAP channel to ${device.address} on PSM $targetL2capPsm")
+                            Log.i(tag, "Connected outgoing L2CAP channel to $mac on PSM $targetL2capPsm")
                             val stream = BluetoothCallAudioStream(btSocket)
                             if (setActiveStream(stream)) {
                                 startCallAudio(stream)
@@ -701,7 +726,9 @@ class BleVoiceCallManager(
                             } else {
                                 btSocket.close()
                             }
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) {
+                            Log.d(tag, "Outgoing L2CAP attempt to $mac failed: ${e.message}")
+                        }
                     }
                 } catch (e: Exception) {
                     Log.d(tag, "Client L2CAP connection failed: ${e.message}")
@@ -715,30 +742,40 @@ class BleVoiceCallManager(
                     Build.HARDWARE.contains("ranchu", ignoreCase = true)
 
             val localIp = OfflineApkServer.findLocalIpAddress() ?: ""
-            val candidateHosts = mutableSetOf<Pair<String, Int>>()
+            val discoveredWifiIp = resolvePeerWifiAddress?.invoke(peerAuthorId)?.takeIf {
+                it.isNotBlank() && it != "127.0.0.1" && it != localIp && !it.startsWith("10.0.2.")
+            }
+            val candidateHosts = linkedSetOf<Pair<String, Int>>()
+            val port = if (targetPort > 0) targetPort else DEFAULT_AUDIO_PORT
 
             if (isEmulator) {
                 candidateHosts.add(Pair("10.0.2.2", ADB_EMULATOR_TO_PHONE_AUDIO_PORT))
                 if (targetHost.isNotBlank() && !targetHost.startsWith("10.0.2.") && targetHost != "127.0.0.1") {
-                    val port = if (targetPort > 0) targetPort else DEFAULT_AUDIO_PORT
                     candidateHosts.add(Pair(targetHost, port))
                 }
+                if (discoveredWifiIp != null) {
+                    candidateHosts.add(Pair(discoveredWifiIp, port))
+                }
             } else {
-                candidateHosts.add(Pair("127.0.0.1", ADB_REVERSE_AUDIO_PORT))
                 if (targetHost.isNotBlank() && targetHost != "127.0.0.1" && targetHost != localIp && !targetHost.startsWith("10.0.2.")) {
-                    val port = if (targetPort > 0) targetPort else DEFAULT_AUDIO_PORT
                     candidateHosts.add(Pair(targetHost, port))
+                }
+                if (discoveredWifiIp != null) {
+                    candidateHosts.add(Pair(discoveredWifiIp, port))
+                }
+                if (targetHost.isBlank() || targetHost == "127.0.0.1") {
+                    candidateHosts.add(Pair("127.0.0.1", ADB_REVERSE_AUDIO_PORT))
                 }
             }
 
-            for ((host, port) in candidateHosts) {
+            for ((host, p) in candidateHosts) {
                 if (activeAudioStream != null) break
                 try {
                     val s = Socket()
                     s.tcpNoDelay = true
                     s.soTimeout = 0
-                    s.connect(InetSocketAddress(host, port), 2500)
-                    Log.i(tag, "Connected outgoing TCP audio socket to $host:$port")
+                    s.connect(InetSocketAddress(host, p), 2500)
+                    Log.i(tag, "Connected outgoing TCP audio socket to $host:$p")
                     val stream = TcpCallAudioStream(s)
                     if (setActiveStream(stream)) {
                         startCallAudio(stream)
@@ -747,7 +784,7 @@ class BleVoiceCallManager(
                         s.close()
                     }
                 } catch (e: Exception) {
-                    Log.d(tag, "Audio connect to $host:$port failed: ${e.message}")
+                    Log.d(tag, "Audio connect to $host:$p failed: ${e.message}")
                 }
             }
 
@@ -758,10 +795,19 @@ class BleVoiceCallManager(
                 waitCount++
             }
 
-            // 4. Fallback if still null
+            // 4. Never fake an IN_CALL state with a null stream on real hardware
             if (activeAudioStream == null && _activeSession.value?.state == CallState.CONNECTING) {
-                Log.w(tag, "No audio stream connected after waiting; falling back to local audio")
-                startCallAudio(null)
+                Log.w(tag, "No audio stream connected after waiting; ending call cleanly")
+                withContext(Dispatchers.Main) {
+                    try {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Could not connect voice audio (move closer or enable Wi-Fi/Bluetooth)",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Exception) {}
+                }
+                endCall()
             }
         }
     }
@@ -921,7 +967,7 @@ class BleVoiceCallManager(
                 AudioFormat.ENCODING_PCM_16BIT
             )
 
-            val usage = if (isEmulator || _isSpeakerphone.value) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
+            val usage = if (isEmulator) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
 
             track = AudioTrack.Builder()
                 .setAudioAttributes(

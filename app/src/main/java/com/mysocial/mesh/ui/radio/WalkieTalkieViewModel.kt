@@ -25,6 +25,13 @@ class WalkieTalkieViewModel(
     val lastReceivedBurst: StateFlow<PttVoiceBurstPayload?> = repository.pttWalkieTalkieManager?.lastReceivedBurst
         ?: MutableStateFlow(null)
 
+    val recordingError: StateFlow<String?> = repository.pttWalkieTalkieManager?.recordingError
+        ?: MutableStateFlow(null)
+
+    fun clearRecordingError() {
+        repository.pttWalkieTalkieManager?.clearRecordingError()
+    }
+
     val discoveredPeersCount: StateFlow<Int> = repository.discoveredPeers
         .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -48,6 +55,15 @@ class WalkieTalkieViewModel(
         viewModelScope.launch {
             val name = repository.syncEngine.myDisplayName.ifBlank { "Responder" }
             manager.stopAndBroadcast(displayName = name, channel = EmergencyChannels.DEFAULT_CHANNEL)
+        }
+    }
+
+    fun refreshProfileName() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.database.profileDao().getProfile(repository.cryptoManager.authorId)
+            if (p != null && p.displayName.isNotBlank()) {
+                repository.syncEngine.myDisplayName = p.displayName
+            }
         }
     }
 

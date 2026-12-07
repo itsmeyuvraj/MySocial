@@ -103,16 +103,20 @@ class WifiAwareTransport(
             .setServiceSpecificInfo(myAuthorId.toByteArray(Charsets.UTF_8))
             .build()
 
-        session.publish(config, object : DiscoverySessionCallback() {
-            override fun onPublishStarted(session: PublishDiscoverySession) {
-                publishSession = session
-                Log.d(TAG, "Wi-Fi Aware Publish started: $SERVICE_NAME")
-            }
+        try {
+            session.publish(config, object : DiscoverySessionCallback() {
+                override fun onPublishStarted(session: PublishDiscoverySession) {
+                    publishSession = session
+                    Log.d(TAG, "Wi-Fi Aware Publish started: $SERVICE_NAME")
+                }
 
-            override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
-                handlePeerMessage(peerHandle, message)
-            }
-        }, null)
+                override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
+                    handlePeerMessage(peerHandle, message)
+                }
+            }, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start Wi-Fi Aware Publish: ${e.message}")
+        }
     }
 
     private fun startSubscribing(session: WifiAwareSession) {
@@ -121,31 +125,35 @@ class WifiAwareTransport(
             .setServiceName(SERVICE_NAME)
             .build()
 
-        session.subscribe(config, object : DiscoverySessionCallback() {
-            override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
-                subscribeSession = session
-                Log.d(TAG, "Wi-Fi Aware Subscribe started: $SERVICE_NAME")
-            }
+        try {
+            session.subscribe(config, object : DiscoverySessionCallback() {
+                override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
+                    subscribeSession = session
+                    Log.d(TAG, "Wi-Fi Aware Subscribe started: $SERVICE_NAME")
+                }
 
-            override fun onServiceDiscovered(
-                peerHandle: PeerHandle,
-                serviceSpecificInfo: ByteArray?,
-                matchFilter: List<ByteArray>?
-            ) {
-                val peerAuthorId = serviceSpecificInfo?.let { String(it, Charsets.UTF_8) } ?: "WIFI_AWARE_${peerHandle.hashCode()}"
-                if (peerAuthorId == myAuthorId) return
-                val peer = DiscoveredPeer(
-                    peerId = peerAuthorId,
-                    peerName = "Nearby NAN Peer",
-                    transportType = TransportType.WIFI_AWARE,
-                    rssi = -50,
-                    hostAddress = "NAN_${peerHandle.hashCode()}"
-                )
-                discoveredPeersMap[peer.peerId] = peer
-                _discoveredPeers.value = discoveredPeersMap.values.toList()
-                onPeerDiscovered?.invoke(peer)
-            }
-        }, null)
+                override fun onServiceDiscovered(
+                    peerHandle: PeerHandle,
+                    serviceSpecificInfo: ByteArray?,
+                    matchFilter: List<ByteArray>?
+                ) {
+                    val peerAuthorId = serviceSpecificInfo?.let { String(it, Charsets.UTF_8) } ?: "WIFI_AWARE_${peerHandle.hashCode()}"
+                    if (peerAuthorId == myAuthorId) return
+                    val peer = DiscoveredPeer(
+                        peerId = peerAuthorId,
+                        peerName = "Nearby NAN Peer",
+                        transportType = TransportType.WIFI_AWARE,
+                        rssi = -50,
+                        hostAddress = "NAN_${peerHandle.hashCode()}"
+                    )
+                    discoveredPeersMap[peer.peerId] = peer
+                    _discoveredPeers.value = discoveredPeersMap.values.toList()
+                    onPeerDiscovered?.invoke(peer)
+                }
+            }, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start Wi-Fi Aware Subscribe: ${e.message}")
+        }
     }
 
     private fun handlePeerMessage(peerHandle: PeerHandle, message: ByteArray) {
