@@ -17,7 +17,7 @@ pub fn count_leading_zero_bits(hash: &[u8; 32]) -> u32 {
 /// Mines a Hashcash Proof-of-Work nonce for a given challenge and bit difficulty.
 /// Uses pre-computed SHA-256 state cloning for maximum throughput.
 pub fn mine_hashcash(challenge: &[u8], difficulty_bits: u32) -> u64 {
-    if difficulty_bits == 0 {
+    if difficulty_bits == 0 || difficulty_bits > 256 {
         return 0;
     }
 
@@ -73,6 +73,13 @@ mod tests {
         let challenge = b"free_pass";
         assert!(verify_hashcash(challenge, 0, 0));
         assert_eq!(mine_hashcash(challenge, 0), 0);
+    }
+
+    #[test]
+    fn test_difficulty_over_256_does_not_hang() {
+        let challenge = b"impossible";
+        assert_eq!(mine_hashcash(challenge, 257), 0);
+        assert!(!verify_hashcash(challenge, 0, 257));
     }
 }
 

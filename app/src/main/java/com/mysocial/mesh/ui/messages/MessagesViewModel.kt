@@ -78,8 +78,7 @@ class MessagesViewModel(
 
     fun deleteConversation(peerId: String) {
         viewModelScope.launch {
-            repository.markConversationAsRead(peerId)
-            // Note: messages can be cleared from DAO
+            repository.deleteConversation(peerId)
         }
     }
 }

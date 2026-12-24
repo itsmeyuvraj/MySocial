@@ -624,8 +624,13 @@ class GossipSyncEngine(
             Log.w(tag, "Rejecting BlobChunk with invalid/malformed blobHash from $peerId: ${chunk.blobHash}")
             return
         }
-        if (chunk.chunkIndex < 0 || chunk.totalChunks <= 0 || chunk.chunkIndex >= chunk.totalChunks || chunk.totalChunks > 10_000) {
-            Log.w(tag, "Rejecting BlobChunk with out-of-bounds index (${chunk.chunkIndex}/${chunk.totalChunks}) from $peerId")
+        val manifest = db.blobDao().getManifest(chunk.blobHash)
+        if (manifest == null || manifest.isComplete) {
+            Log.d(tag, "Ignoring unsolicited or already-complete BlobChunk for ${chunk.blobHash} from $peerId")
+            return
+        }
+        if (chunk.chunkIndex < 0 || chunk.totalChunks <= 0 || chunk.totalChunks != manifest.chunkCount || chunk.chunkIndex >= chunk.totalChunks || chunk.totalChunks > 10_000) {
+            Log.w(tag, "Rejecting BlobChunk with out-of-bounds/mismatched index (${chunk.chunkIndex}/${chunk.totalChunks}, expected=${manifest.chunkCount}) from $peerId")
             return
         }
         val bytes = try {
@@ -670,73 +675,82 @@ class GossipSyncEngine(
             Log.e(tag, "Refusing to assemble blob with invalid/malformed hash: $blobHash")
             return
         }
-        val allChunks = db.blobDao().getAllChunksForBlob(blobHash)
-        if (allChunks.size != totalChunks || !allChunks.withIndex().all { (idx, c) -> c.chunkIndex == idx }) return
+        val lock = blobAssemblyLocks.getOrPut(blobHash) { Mutex() }
+        lock.withLock {
+            val manifest = db.blobDao().getManifest(blobHash)
+            if (manifest?.isComplete == true) return@withLock
 
-        val blobsDir = if (context != null) {
-            MediaProcessor.getBlobsDirectory(context)
-        } else {
-            val dir = File(System.getProperty("java.io.tmpdir"), "blobs")
-            if (!dir.exists()) dir.mkdirs()
-            dir
-        }
-        val tempFile = File(blobsDir, "$blobHash.tmp")
-        val blobFile = File(blobsDir, "$blobHash.blob")
+            val allChunks = db.blobDao().getAllChunksForBlob(blobHash)
+            if (allChunks.size != totalChunks || !allChunks.withIndex().all { (idx, c) -> c.chunkIndex == idx }) return@withLock
 
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        var writeSuccess = false
-        try {
-            java.io.FileOutputStream(tempFile).use { fos ->
-                for (chunk in allChunks) {
-                    digest.update(chunk.data)
-                    fos.write(chunk.data)
-                }
-                fos.flush()
-            }
-            writeSuccess = true
-        } catch (e: Exception) {
-            Log.e(tag, "Failed to stream chunks for blob $blobHash: ${e.message}")
-            tempFile.delete()
-            return
-        }
-
-        if (writeSuccess) {
-            val hashBytes = digest.digest()
-            val hexChars = CharArray(hashBytes.size * 2)
-            val hexArray = "0123456789abcdef".toCharArray()
-            for (i in hashBytes.indices) {
-                val v = hashBytes[i].toInt() and 0xFF
-                hexChars[i * 2] = hexArray[v ushr 4]
-                hexChars[i * 2 + 1] = hexArray[v and 0x0F]
-            }
-            val computedHash = String(hexChars)
-
-            if (computedHash.equals(blobHash, ignoreCase = true)) {
-                if (blobFile.exists()) blobFile.delete()
-                val renamed = tempFile.renameTo(blobFile) || try {
-                    tempFile.copyTo(blobFile, overwrite = true)
-                    tempFile.delete()
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-
-                if (renamed) {
-                    // Clean up chunk rows from database to save storage
-                    db.blobDao().deleteChunksForBlob(blobHash)
-                    db.blobDao().markComplete(blobHash, blobFile.absolutePath)
-
-                    Log.i(tag, "Successfully verified and assembled blob $blobHash (${blobFile.length()} bytes)")
-                    _syncEvents.emit(SyncEvent.BlobCompleted(peerId, blobHash))
-
-                    // Mule Storage Ring-Buffer auto-eviction check for strangers' media
-                    pruneStrangerMediaIfOverCapacity()
-                } else {
-                    Log.e(tag, "Failed to move temporary blob file to $blobFile")
-                }
+            val blobsDir = if (context != null) {
+                MediaProcessor.getBlobsDirectory(context)
             } else {
+                val dir = File(System.getProperty("java.io.tmpdir"), "blobs")
+                if (!dir.exists()) dir.mkdirs()
+                dir
+            }
+            val tempFile = File(blobsDir, "$blobHash.tmp")
+            val blobFile = File(blobsDir, "$blobHash.blob")
+
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var writeSuccess = false
+            try {
+                java.io.FileOutputStream(tempFile).use { fos ->
+                    for (chunk in allChunks) {
+                        digest.update(chunk.data)
+                        fos.write(chunk.data)
+                    }
+                    fos.flush()
+                }
+                writeSuccess = true
+            } catch (e: Exception) {
+                Log.e(tag, "Failed to stream chunks for blob $blobHash: ${e.message}")
                 tempFile.delete()
-                Log.e(tag, "SHA-256 verification failed for blob $blobHash: computed $computedHash")
+                return@withLock
+            }
+
+            if (writeSuccess) {
+                val hashBytes = digest.digest()
+                val hexChars = CharArray(hashBytes.size * 2)
+                val hexArray = "0123456789abcdef".toCharArray()
+                for (i in hashBytes.indices) {
+                    val v = hashBytes[i].toInt() and 0xFF
+                    hexChars[i * 2] = hexArray[v ushr 4]
+                    hexChars[i * 2 + 1] = hexArray[v and 0x0F]
+                }
+                val computedHash = String(hexChars)
+
+                if (computedHash.equals(blobHash, ignoreCase = true)) {
+                    if (blobFile.exists()) blobFile.delete()
+                    val renamed = tempFile.renameTo(blobFile) || try {
+                        tempFile.copyTo(blobFile, overwrite = true)
+                        tempFile.delete()
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+
+                    if (renamed) {
+                        // Clean up chunk rows from database to save storage
+                        db.blobDao().deleteChunksForBlob(blobHash)
+                        db.blobDao().markComplete(blobHash, blobFile.absolutePath)
+
+                        Log.i(tag, "Successfully verified and assembled blob $blobHash (${blobFile.length()} bytes)")
+                        _syncEvents.emit(SyncEvent.BlobCompleted(peerId, blobHash))
+
+                        // Mule Storage Ring-Buffer auto-eviction check for strangers' media
+                        pruneStrangerMediaIfOverCapacity()
+                    } else {
+                        tempFile.delete()
+                        Log.e(tag, "Failed to move temporary blob file to $blobFile")
+                    }
+                } else {
+                    tempFile.delete()
+                    // Clear corrupt chunks so subsequent syncs can re-download cleanly instead of wedging forever
+                    db.blobDao().deleteChunksForBlob(blobHash)
+                    Log.e(tag, "SHA-256 verification failed for blob $blobHash: computed $computedHash (cleared corrupt chunks for retry)")
+                }
             }
         }
     }
@@ -828,7 +842,7 @@ class GossipSyncEngine(
 
             val file = File(blobsDir, "$blobHash.blob")
             try {
-                if (!file.canonicalPath.startsWith(blobsDir.canonicalPath)) continue
+                if (!file.canonicalPath.startsWith(blobsDir.canonicalPath + File.separator)) continue
             } catch (_: Exception) {
                 continue
             }
@@ -1075,5 +1089,7 @@ class GossipSyncEngine(
     companion object {
         // Process-wide per-author lock to prevent concurrent sequence/hash chain races across repositories/coros
         private val authorPublishLocks = ConcurrentHashMap<String, Mutex>()
+        // Per-blob lock to prevent concurrent assembly races on the same .tmp/.blob files
+        private val blobAssemblyLocks = ConcurrentHashMap<String, Mutex>()
     }
 }

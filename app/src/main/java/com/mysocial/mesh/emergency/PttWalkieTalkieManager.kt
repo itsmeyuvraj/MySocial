@@ -127,8 +127,8 @@ class PttWalkieTalkieManager(
 
             if (currentPeak == 0) return rawBytes
 
-            // Dynamic gain: boost quiet recordings, clamp to maxGain (at least 2.5x gain)
-            val desiredGain = (targetPeak.toFloat() / currentPeak).coerceIn(2.5f, maxGain)
+            // Dynamic gain: boost quiet recordings, clamp to maxGain (never amplify loud signals above targetPeak)
+            val desiredGain = (targetPeak.toFloat() / currentPeak).coerceIn(1.0f, maxGain)
 
             val amplified = ByteArray(rawBytes.size)
             for (i in 0 until sampleCount) {
@@ -273,6 +273,11 @@ class PttWalkieTalkieManager(
                         val read = record.read(readChunk, 0, readChunk.size)
                         if (read > 0) {
                             recordedBytesStream?.write(readChunk, 0, read)
+                        } else if (read < 0) {
+                            Log.w(TAG, "AudioRecord read error ($read), stopping recording")
+                            _recordingError.value = "Microphone read error ($read)"
+                            _isRecording.value = false
+                            break
                         }
                     }
                 } else {

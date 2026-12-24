@@ -216,4 +216,80 @@ class DeliveryReliabilityTest {
         val result = ptt.stopAndBroadcast(displayName = "Alice")
         assertTrue("PTT stopAndBroadcast must fail cleanly instead of sending fake tones", result.isFailure)
     }
+
+    @Test
+    fun testPostDeleteDoesNotWipeRepliesWhenParentPostMissing() = runBlocking {
+        // Alice wrote a reply to an expired/missing parent post hash
+        val missingParentHash = "missing_parent_hash_123"
+        val replyPayload = com.mysocial.mesh.model.ReplyPayload(
+            text = "Important reply",
+            rootHash = missingParentHash,
+            parentHash = missingParentHash
+        ).toJson()
+        val replyEntry = engineA.createAndPublishLocalEntry(ContentType.REPLY, replyPayload).getOrThrow()
+        assertTrue(dbA.postViewDao().getPost(replyEntry.entryHash) != null)
+
+        // Bob tries to emit POST_DELETE for missingParentHash
+        val deletePayload = com.mysocial.mesh.model.PostDeletePayload(targetHash = missingParentHash).toJson()
+        val now = System.currentTimeMillis()
+        val sig = cryptoB.signEntry(1L, null, now, ContentType.POST_DELETE.name, deletePayload)
+        val hash = CryptoManager.computeEntryHash(
+            cryptoB.authorId, 1L, null, now, ContentType.POST_DELETE.name, deletePayload, sig
+        )
+        val deleteEntry = LogEntry(
+            authorId = cryptoB.authorId,
+            sequence = 1L,
+            previousHash = null,
+            timestamp = now,
+            contentType = ContentType.POST_DELETE,
+            contentJson = deletePayload,
+            signature = sig,
+            entryHash = hash
+        )
+        dbA.insertAndProject(deleteEntry)
+
+        // Alice's reply must still exist
+        assertTrue("Stranger POST_DELETE on missing parent must not delete others' replies",
+            dbA.postViewDao().getPost(replyEntry.entryHash) != null)
+    }
+
+    @Test
+    fun testNegativePttSequenceDoesNotPoisonVectorClock() = runBlocking {
+        val now = System.currentTimeMillis()
+        val pttEntity = com.mysocial.mesh.model.LogEntryEntity(
+            entryHash = CryptoManager.sha256Hex("ptt_neg_test_$now"),
+            authorId = cryptoB.authorId,
+            sequence = -now,
+            previousHash = null,
+            timestamp = now,
+            contentType = ContentType.PTT_VOICE_BURST,
+            contentJson = "{}",
+            signature = "DIRECT_PTT"
+        )
+        dbA.logEntryDao().insert(pttEntity)
+
+        val localClock = engineA.getLocalVectorClock()
+        assertTrue("Negative PTT sequence must not appear in vector clock", !localClock.containsKey(cryptoB.authorId))
+        val needed = engineA.computeNeededDeltas(localClock, mapOf(cryptoB.authorId to 2L))
+        assertEquals(1L, needed[cryptoB.authorId])
+    }
+
+    @Test
+    fun testDeleteConversationRemovesMessages() = runBlocking {
+        val repoA = MeshRepository(dbA, cryptoA, engineA)
+        repoA.sendDirectMessage(cryptoB.authorId, "Secret message").getOrThrow()
+        assertEquals(1, dbA.directMessageDao().observeMessagesForPeer(cryptoB.authorId).first().size)
+
+        repoA.deleteConversation(cryptoB.authorId)
+        assertEquals(0, dbA.directMessageDao().observeMessagesForPeer(cryptoB.authorId).first().size)
+    }
+
+    @Test
+    fun testApkUpdateServerPortDoesNotCollideWithVoiceAudioPort() {
+        assertTrue(
+            "APK server port must differ from mDNS (42530) and voice audio (42531)",
+            com.mysocial.mesh.update.PeerApkUpdateManager.DEFAULT_APK_SERVER_PORT != 42530 &&
+                com.mysocial.mesh.update.PeerApkUpdateManager.DEFAULT_APK_SERVER_PORT != 42531
+        )
+    }
 }

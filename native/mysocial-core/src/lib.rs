@@ -24,6 +24,9 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_mineHa
     challenge_bytes: jbyteArray,
     difficulty_bits: jint,
 ) -> jlong {
+    if challenge_bytes.is_null() {
+        return 0;
+    }
     let challenge = match unsafe { env.convert_byte_array(&jni::objects::JByteArray::from_raw(challenge_bytes)) } {
         Ok(bytes) => bytes,
         Err(_) => return 0,
@@ -44,6 +47,9 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_verify
     nonce: jlong,
     difficulty_bits: jint,
 ) -> jboolean {
+    if challenge_bytes.is_null() {
+        return 0;
+    }
     let challenge = match unsafe { env.convert_byte_array(&jni::objects::JByteArray::from_raw(challenge_bytes)) } {
         Ok(bytes) => bytes,
         Err(_) => return 0,
@@ -59,6 +65,23 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_verify
     }
 }
 
+/// Helper to read a Java byte[][] safely without leaking JNI local references.
+fn read_byte_matrix(env: &mut JNIEnv, array: &JObjectArray) -> Option<Vec<Vec<u8>>> {
+    let len = env.get_array_length(array).ok()?;
+    if len < 0 {
+        return None;
+    }
+    let mut result: Vec<Vec<u8>> = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let obj = env.get_object_array_element(array, i).ok()?;
+        let barray = jni::objects::JByteArray::from(obj);
+        let bytes = env.convert_byte_array(&barray).ok();
+        let _ = env.delete_local_ref(barray);
+        result.push(bytes?);
+    }
+    Some(result)
+}
+
 /// Computes an XOR parity block for a 2D array of byte shards: byte[][].
 #[no_mangle]
 pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_computeXorParity(
@@ -66,23 +89,10 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_comput
     _class: JClass,
     shards_array: JObjectArray,
 ) -> jbyteArray {
-    let len = match env.get_array_length(&shards_array) {
-        Ok(l) => l,
-        Err(_) => return std::ptr::null_mut(),
+    let byte_shards = match read_byte_matrix(&mut env, &shards_array) {
+        Some(s) => s,
+        None => return std::ptr::null_mut(),
     };
-
-    let mut byte_shards: Vec<Vec<u8>> = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        let obj = match env.get_object_array_element(&shards_array, i) {
-            Ok(o) => o,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let barray = jni::objects::JByteArray::from(obj);
-        match env.convert_byte_array(&barray) {
-            Ok(bytes) => byte_shards.push(bytes),
-            Err(_) => return std::ptr::null_mut(),
-        }
-    }
 
     let shard_slices: Vec<&[u8]> = byte_shards.iter().map(|s| s.as_slice()).collect();
     let parity = fec::compute_xor_parity(&shard_slices);
@@ -101,23 +111,13 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_recons
     present_shards_array: JObjectArray,
     parity_bytes: jbyteArray,
 ) -> jbyteArray {
-    let len = match env.get_array_length(&present_shards_array) {
-        Ok(l) => l,
-        Err(_) => return std::ptr::null_mut(),
-    };
-
-    let mut byte_shards: Vec<Vec<u8>> = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        let obj = match env.get_object_array_element(&present_shards_array, i) {
-            Ok(o) => o,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let barray = jni::objects::JByteArray::from(obj);
-        match env.convert_byte_array(&barray) {
-            Ok(bytes) => byte_shards.push(bytes),
-            Err(_) => return std::ptr::null_mut(),
-        }
+    if parity_bytes.is_null() {
+        return std::ptr::null_mut();
     }
+    let byte_shards = match read_byte_matrix(&mut env, &present_shards_array) {
+        Some(s) => s,
+        None => return std::ptr::null_mut(),
+    };
 
     let parity = match unsafe { env.convert_byte_array(&jni::objects::JByteArray::from_raw(parity_bytes)) } {
         Ok(bytes) => bytes,
@@ -140,6 +140,9 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_valida
     _class: JClass,
     frame_bytes: jbyteArray,
 ) -> jboolean {
+    if frame_bytes.is_null() {
+        return 0;
+    }
     let frame = match unsafe { env.convert_byte_array(&jni::objects::JByteArray::from_raw(frame_bytes)) } {
         Ok(bytes) => bytes,
         Err(_) => return 0,
@@ -159,23 +162,10 @@ pub extern "system" fn Java_com_mysocial_mesh_nativebridge_NativeMeshCore_hashCh
     _class: JClass,
     chunks_array: JObjectArray,
 ) -> jbyteArray {
-    let len = match env.get_array_length(&chunks_array) {
-        Ok(l) => l,
-        Err(_) => return std::ptr::null_mut(),
+    let byte_chunks = match read_byte_matrix(&mut env, &chunks_array) {
+        Some(c) => c,
+        None => return std::ptr::null_mut(),
     };
-
-    let mut byte_chunks: Vec<Vec<u8>> = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        let obj = match env.get_object_array_element(&chunks_array, i) {
-            Ok(o) => o,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let barray = jni::objects::JByteArray::from(obj);
-        match env.convert_byte_array(&barray) {
-            Ok(bytes) => byte_chunks.push(bytes),
-            Err(_) => return std::ptr::null_mut(),
-        }
-    }
 
     let chunk_slices: Vec<&[u8]> = byte_chunks.iter().map(|c| c.as_slice()).collect();
     let tree_hash = chunk::compute_chunk_tree_hash(&chunk_slices);

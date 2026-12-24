@@ -157,45 +157,50 @@ class UpdateManager(private val context: Context) {
                 .url(downloadUrl)
                 .header("User-Agent", "MySocial-Android")
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) {
-                resp.close()
-                return@withContext null
-            }
-
-            val body = resp.body ?: return@withContext null
-            val contentLength = body.contentLength()
-
-            val updatesDir = File(context.cacheDir, "updates")
-            if (!updatesDir.exists()) {
-                updatesDir.mkdirs()
-            }
-            val apkFile = File(updatesDir, "MySocial_update.apk")
-            if (apkFile.exists()) {
-                apkFile.delete()
-            }
-
-            body.byteStream().use { input ->
-                FileOutputStream(apkFile).use { output ->
-                    val buffer = ByteArray(8 * 1024)
-                    var bytesRead: Int
-                    var totalRead: Long = 0L
-
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        totalRead += bytesRead
-                        if (contentLength > 0) {
-                            val progress = (totalRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
-                            onProgress(progress)
-                        }
-                    }
-                    output.flush()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext null
                 }
+
+                val body = resp.body ?: return@withContext null
+                val contentLength = body.contentLength()
+
+                val updatesDir = File(context.cacheDir, "updates")
+                if (!updatesDir.exists()) {
+                    updatesDir.mkdirs()
+                }
+                val apkFile = File(updatesDir, "MySocial_update.apk")
+                if (apkFile.exists()) {
+                    apkFile.delete()
+                }
+
+                var totalRead = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(apkFile).use { output ->
+                        val buffer = ByteArray(8 * 1024)
+                        var bytesRead: Int
+
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            output.write(buffer, 0, bytesRead)
+                            totalRead += bytesRead
+                            if (contentLength > 0) {
+                                val progress = (totalRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                                onProgress(progress)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (contentLength > 0 && totalRead < contentLength) {
+                    apkFile.delete()
+                    Log.e(TAG, "Truncated update APK download: expected $contentLength bytes, got $totalRead")
+                    return@withContext null
+                }
+                return@withContext apkFile
             }
-            resp.close()
-            return@withContext apkFile
         } catch (e: Exception) {
             Log.e(TAG, "Failed to download update APK: ${e.localizedMessage}", e)
+            File(File(context.cacheDir, "updates"), "MySocial_update.apk").delete()
             return@withContext null
         }
     }

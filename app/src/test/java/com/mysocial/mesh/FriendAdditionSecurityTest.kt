@@ -111,4 +111,28 @@ class FriendAdditionSecurityTest {
         assertFalse(callbackSuccess)
         assertEquals("Unrecognized QR code", errorMessage)
     }
+
+    @Test
+    fun testQrScan_tamperedTrustSignatureRejected() = runBlocking {
+        val peerCrypto = CryptoManager.createInMemory(seed = ByteArray(32) { 99 })
+        val validQr = com.mysocial.mesh.utils.TrustQrUtils.createTrustPayload(
+            authorId = peerCrypto.authorId,
+            displayName = "Alice",
+            crypto = peerCrypto
+        )
+        // Tamper with display name so Ed25519 signature no longer matches
+        val tamperedQr = validQr.replace("name=Alice", "name=Mallory")
+
+        val deferred = CompletableDeferred<Pair<Boolean, String>>()
+        val job = identityViewModel.processScannedQr(tamperedQr) { success, msg ->
+            deferred.complete(Pair(success, msg))
+        }
+        job.join()
+
+        val (callbackSuccess, msg) = deferred.await()
+        assertFalse("Tampered mysocial://trust? QR must be rejected", callbackSuccess)
+        assertTrue("Expected invalid signature message, got: $msg", msg.contains("Invalid"))
+        val followed = repository.observeFollowedAuthorIds().first()
+        assertFalse("Tampered author must not be followed", followed.contains(peerCrypto.authorId))
+    }
 }

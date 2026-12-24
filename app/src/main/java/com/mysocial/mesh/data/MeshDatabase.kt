@@ -70,10 +70,10 @@ interface LogEntryDao {
     @Query("DELETE FROM log_entries WHERE entryHash = :hash")
     suspend fun deleteEntry(hash: String)
 
-    @Query("SELECT * FROM log_entries WHERE authorId = :authorId ORDER BY sequence DESC LIMIT 1")
+    @Query("SELECT * FROM log_entries WHERE authorId = :authorId AND sequence > 0 ORDER BY sequence DESC LIMIT 1")
     suspend fun getLatestEntryForAuthor(authorId: String): LogEntryEntity?
 
-    @Query("SELECT MAX(sequence) FROM log_entries WHERE authorId = :authorId")
+    @Query("SELECT MAX(sequence) FROM log_entries WHERE authorId = :authorId AND sequence > 0")
     fun observeLatestSequenceForAuthor(authorId: String): Flow<Long?>
 
     @Query("SELECT * FROM log_entries WHERE authorId = :authorId AND sequence = :sequence LIMIT 1")
@@ -82,7 +82,7 @@ interface LogEntryDao {
     @Query("SELECT * FROM log_entries WHERE authorId = :authorId AND sequence > :afterSequence ORDER BY sequence ASC LIMIT :limit")
     suspend fun getEntriesForAuthorAfter(authorId: String, afterSequence: Long, limit: Int = 100): List<LogEntryEntity>
 
-    @Query("SELECT authorId, MAX(sequence) as highestSequence FROM log_entries GROUP BY authorId")
+    @Query("SELECT authorId, MAX(sequence) as highestSequence FROM log_entries WHERE sequence > 0 GROUP BY authorId")
     suspend fun getAllKnownAuthorsWithMaxSeq(): List<AuthorSequenceTuple>
 
     @Query("SELECT COUNT(*) FROM log_entries")
@@ -777,7 +777,7 @@ object LogProjector {
             ContentType.POST_EDIT -> {
                 val payload = PostEditPayload.fromJson(entry.contentJson)
                 val post = db.postViewDao().getPost(payload.targetHash)
-                if (post == null || post.authorId == entry.authorId) {
+                if (post != null && post.authorId == entry.authorId) {
                     db.postViewDao().updatePostText(payload.targetHash, payload.newText)
                 }
             }
@@ -785,7 +785,7 @@ object LogProjector {
             ContentType.POST_DELETE -> {
                 val payload = PostDeletePayload.fromJson(entry.contentJson)
                 val post = db.postViewDao().getPost(payload.targetHash)
-                if (post == null || post.authorId == entry.authorId) {
+                if (post != null && post.authorId == entry.authorId) {
                     db.postViewDao().deletePost(payload.targetHash)
                 }
             }

@@ -248,6 +248,62 @@ class BleVoiceCallTest {
         assertNull("Tampered frame must fail AES-GCM MAC validation and return null", decrypted)
     }
 
+    @Test
+    fun testUnauthenticatedPlaintextFrameRejectedWhenSessionKeySet() {
+        val callId = "plaintext-inject-test"
+        aliceCallManager.deriveSessionKey(callId, bobCrypto.authorId)
+
+        // Raw ADPCM-sized plaintext payload with no valid AES-GCM tag
+        val fakePlaintext = ByteArray(VoiceCodec.ENCODED_FRAME_BYTES) { 0x5A }
+        val decrypted = aliceCallManager.decryptFrame(fakePlaintext)
+        assertNull("Unauthenticated plaintext frame must never bypass decryption", decrypted)
+    }
+
+    @Test
+    fun testCrossDirectionVoiceCallIvUniqueness() = runBlocking {
+        val callId = "iv-direction-test"
+        aliceDb.followDao().upsert(
+            FollowViewEntity(
+                followerId = aliceCrypto.authorId,
+                followeeId = bobCrypto.authorId,
+                isFollowing = true,
+                updatedAtSeq = 1L
+            )
+        )
+        val bobSyncEngine = GossipSyncEngine(
+            db = aliceDb,
+            cryptoManager = bobCrypto,
+            myDisplayName = "Bob",
+            openMeshMode = true
+        )
+        val bobCallManager = BleVoiceCallManager(
+            context = context,
+            cryptoManager = bobCrypto,
+            syncEngine = bobSyncEngine,
+            db = aliceDb,
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + testDispatcher)
+        )
+        try {
+            // Alice acts as caller (DIALING)
+            aliceCallManager.startCall(bobCrypto.authorId, "Bob").join()
+            // Bob acts as callee (RINGING -> not caller)
+            bobCallManager.deriveSessionKey(callId, aliceCrypto.authorId)
+            aliceCallManager.deriveSessionKey(callId, bobCrypto.authorId)
+
+            val sample = ByteArray(VoiceCodec.ENCODED_FRAME_BYTES) { 12 }
+            val aliceFrame = aliceCallManager.encryptFrame(sample, 1L)
+            val bobFrame = bobCallManager.encryptFrame(sample, 1L)
+
+            val aliceIv = aliceFrame.copyOfRange(0, 12)
+            val bobIv = bobFrame.copyOfRange(0, 12)
+            assertFalse("Caller and callee must not reuse the same AES-GCM IV for sequence 1", aliceIv.contentEquals(bobIv))
+            assertArrayEquals(sample, bobCallManager.decryptFrame(aliceFrame))
+            assertArrayEquals(sample, aliceCallManager.decryptFrame(bobFrame))
+        } finally {
+            bobCallManager.release()
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // 3. Access Control (Verified Friend Gate) Tests
     // ---------------------------------------------------------------------------------------------

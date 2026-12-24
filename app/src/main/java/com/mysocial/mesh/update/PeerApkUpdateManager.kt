@@ -107,7 +107,7 @@ class PeerApkUpdateManager(
     val serverPort: Int
         get() = apkServer.port
 
-    fun startServer(preferredPort: Int = 42531) {
+    fun startServer(preferredPort: Int = DEFAULT_APK_SERVER_PORT) {
         scope.launch {
             try {
                 apkServer.start(preferredPort)
@@ -186,51 +186,75 @@ class PeerApkUpdateManager(
                 if (tempFile.exists()) tempFile.delete()
 
                 var bytesReadTotal = 0L
+                var downloadSucceeded = false
                 try {
                     val url = URL(downloadUrlStr)
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10_000
-                        readTimeout = 60_000
-                        requestMethod = "GET"
-                        setRequestProperty("User-Agent", "MySocial-P2P-Update")
-                    }
-
-                    val responseCode = conn.responseCode
-                    if (responseCode != HttpURLConnection.HTTP_OK) {
-                        throw IllegalStateException("Server returned HTTP $responseCode")
-                    }
-
-                    val totalLength = conn.contentLength.toLong()
-
-                    BufferedInputStream(conn.inputStream).use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(32768)
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                output.write(buffer, 0, read)
-                                bytesReadTotal += read
-                                val denom = if (totalLength > 0) totalLength else 10_000_000L
-                                _downloadProgress.value = (bytesReadTotal.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
-                            }
-                            output.flush()
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val httpConn = (url.openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 10_000
+                            readTimeout = 60_000
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", "MySocial-P2P-Update")
                         }
-                    }
-                    conn.disconnect()
-                    if (totalLength > 0 && bytesReadTotal < totalLength) {
-                        throw java.io.IOException("Truncated HTTP download: expected $totalLength bytes, received $bytesReadTotal")
+                        conn = httpConn
+
+                        val responseCode = httpConn.responseCode
+                        if (responseCode != HttpURLConnection.HTTP_OK) {
+                            throw IllegalStateException("Server returned HTTP $responseCode")
+                        }
+
+                        val totalLength = httpConn.contentLengthLong
+
+                        BufferedInputStream(httpConn.inputStream).use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val buffer = ByteArray(32768)
+                                var read: Int
+                                while (input.read(buffer).also { read = it } != -1) {
+                                    output.write(buffer, 0, read)
+                                    bytesReadTotal += read
+                                    val denom = if (totalLength > 0) totalLength else 10_000_000L
+                                    _downloadProgress.value = (bytesReadTotal.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (totalLength > 0 && bytesReadTotal < totalLength) {
+                            throw java.io.IOException("Truncated HTTP download: expected $totalLength bytes, received $bytesReadTotal")
+                        }
+                        downloadSucceeded = true
+                    } finally {
+                        try { conn?.disconnect() } catch (_: Exception) {}
                     }
                 } catch (e: Exception) {
                     Log.w(tag, "HttpURLConnection download failed (${e.message}), attempting direct TCP socket stream fallback...")
+                    tempFile.delete()
                     downloadViaDirectSocket(effectiveHost, remotePort, tempFile) { progress ->
                         _downloadProgress.value = progress
                     }
+                    downloadSucceeded = true
+                }
+
+                if (!downloadSucceeded || !tempFile.exists()) {
+                    tempFile.delete()
+                    return@launch
                 }
 
                 Log.i(tag, "Downloaded APK (${tempFile.length()} bytes) for build #$remoteVersionCode. Verifying signature...")
 
                 if (verifyApk(tempFile, remoteVersionCode)) {
                     if (targetApk.exists()) targetApk.delete()
-                    tempFile.renameTo(targetApk)
+                    val moved = tempFile.renameTo(targetApk) || try {
+                        tempFile.copyTo(targetApk, overwrite = true)
+                        tempFile.delete()
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!moved) {
+                        tempFile.delete()
+                        throw java.io.IOException("Failed to move verified APK to ${targetApk.absolutePath}")
+                    }
 
                     val info = PeerUpdateInfo(
                         peerId = peerId,
@@ -249,6 +273,7 @@ class PeerApkUpdateManager(
                 }
 
             } catch (e: Exception) {
+                File(File(context.cacheDir, "updates"), "download_${remoteVersionCode}.tmp").delete()
                 Log.e(tag, "Failed to download update from $peerName: ${e.message}", e)
             } finally {
                 _isDownloading.value = false
@@ -280,13 +305,17 @@ class PeerApkUpdateManager(
             val rawIn = socket.getInputStream()
             val inStream = BufferedInputStream(rawIn)
 
-            var contentLength: Long = 10_000_000L
+            var contentLength: Long = -1L
             val headerBytes = ByteArrayOutputStream()
             var matchState = 0
+            val maxHeaderBytes = 16 * 1024
             while (true) {
                 val b = inStream.read()
                 if (b == -1) break
                 headerBytes.write(b)
+                if (headerBytes.size() > maxHeaderBytes) {
+                    throw java.io.IOException("HTTP header exceeded $maxHeaderBytes bytes")
+                }
                 if (matchState == 0 && b == '\r'.code) matchState = 1
                 else if (matchState == 1 && b == '\n'.code) matchState = 2
                 else if (matchState == 2 && b == '\r'.code) matchState = 3
@@ -295,12 +324,19 @@ class PeerApkUpdateManager(
             }
 
             val headerStr = headerBytes.toString("US-ASCII")
-            for (line in headerStr.lines()) {
+            val headerLines = headerStr.lines()
+            val statusLine = headerLines.firstOrNull() ?: ""
+            val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
+            if (statusCode != HttpURLConnection.HTTP_OK) {
+                throw java.io.IOException("Direct socket download returned HTTP $statusCode ($statusLine)")
+            }
+            for (line in headerLines) {
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = line.substringAfter(":").trim().toLongOrNull() ?: contentLength
+                    contentLength = line.substringAfter(":").trim().toLongOrNull() ?: -1L
                 }
             }
 
+            val progressDenom = if (contentLength > 0) contentLength.toFloat() else 10_000_000f
             var bytesReadTotal = 0L
             FileOutputStream(targetFile).use { fileOut ->
                 val buffer = ByteArray(32768)
@@ -308,11 +344,12 @@ class PeerApkUpdateManager(
                 while (inStream.read(buffer).also { read = it } != -1) {
                     fileOut.write(buffer, 0, read)
                     bytesReadTotal += read
-                    onProgress((bytesReadTotal.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f))
+                    onProgress((bytesReadTotal.toFloat() / progressDenom).coerceIn(0f, 1f))
                 }
                 fileOut.flush()
             }
             if (contentLength > 0 && bytesReadTotal < contentLength) {
+                targetFile.delete()
                 throw java.io.IOException("Truncated direct socket download: expected $contentLength bytes, received $bytesReadTotal")
             }
             Log.i(tag, "Direct TCP socket stream successfully downloaded $bytesReadTotal bytes")
@@ -481,6 +518,8 @@ class PeerApkUpdateManager(
     }
 
     companion object {
+        const val DEFAULT_APK_SERVER_PORT = 42532
+
         @Volatile
         private var instance: PeerApkUpdateManager? = null
 

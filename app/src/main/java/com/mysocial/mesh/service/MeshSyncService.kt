@@ -225,8 +225,8 @@ class MeshSyncService : Service() {
                     val existing = db.postViewDao().getPost(hash)
                     if (existing == null && authorId.isNotBlank() && hash.isNotBlank()) {
                         val locName = json.optString("loc").takeIf { it.isNotBlank() }
-                        val lat = if (json.has("lat") && !json.isNull("lat")) json.optDouble("lat") else null
-                        val lon = if (json.has("lon") && !json.isNull("lon")) json.optDouble("lon") else null
+                        val lat = if (json.has("lat") && !json.isNull("lat")) json.optDouble("lat").takeIf { it.isFinite() } else null
+                        val lon = if (json.has("lon") && !json.isNull("lon")) json.optDouble("lon").takeIf { it.isFinite() } else null
 
                         val postEntity = com.mysocial.mesh.model.PostViewEntity(
                             entryHash = hash,

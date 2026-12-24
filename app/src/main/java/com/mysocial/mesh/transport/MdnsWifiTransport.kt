@@ -364,9 +364,11 @@ class MdnsWifiTransport(
         }
         if (!activeSyncPeers.add(peerKey)) return
         scope.launch(Dispatchers.IO) {
+            var rawSocket: Socket? = null
             var connection: StreamPeerConnection? = null
             try {
                 val socket = Socket()
+                rawSocket = socket
                 socket.tcpNoDelay = true
                 // Short probe timeout so router gateways that aren't MySocial fail fast without blocking
                 socket.connect(java.net.InetSocketAddress(gatewayIp, DEFAULT_PORT), 900)
@@ -383,6 +385,9 @@ class MdnsWifiTransport(
                 // Normal when connected to a regular router gateway instead of a MySocial hotspot host
             } finally {
                 try { connection?.close() } catch (_: Exception) {}
+                if (connection == null) {
+                    try { rawSocket?.close() } catch (_: Exception) {}
+                }
                 activeSyncPeers.remove(peerKey)
             }
         }
@@ -464,6 +469,7 @@ class MdnsWifiTransport(
         pendingOutboundPeers.clear()
         consecutiveFailures.clear()
         resolveAttempts.clear()
+        inboundIpThrottle.clear()
         inboundIpCounts.clear()
         activeInboundCount.set(0)
         _peersMap.clear()
@@ -545,12 +551,14 @@ class MdnsWifiTransport(
         if (!activeSyncPeers.add(peerKey)) return
 
         scope.launch(Dispatchers.IO) {
+            var rawSocket: Socket? = null
             var connection: StreamPeerConnection? = null
             val safeIpKey = targetHost.replace(".", "_")
             val peerId = "direct_$safeIpKey"
             try {
                 Log.i(tag, "Direct IP sync attempting connection to $targetHost:$targetPort")
                 val socket = Socket()
+                rawSocket = socket
                 socket.tcpNoDelay = true
                 socket.connect(java.net.InetSocketAddress(targetHost, targetPort), 3500)
                 Log.i(tag, "Connected via Direct IP to $targetHost:$targetPort")
@@ -583,6 +591,9 @@ class MdnsWifiTransport(
                 removePeer(peerId)
             } finally {
                 connection?.close()
+                if (connection == null) {
+                    try { rawSocket?.close() } catch (_: Exception) {}
+                }
                 activeSyncPeers.remove(peerKey)
                 val current = _peersMap[peerId] ?: _peersMap.values.find { it.hostAddress == targetHost }
                 if (current != null) {
@@ -788,18 +799,23 @@ class MdnsWifiTransport(
             _peersMap[peerId] = peer
             updatePeersState()
         }
-        val connection = StreamPeerConnection(
-            peerId = peerId,
-            peerName = "Nearby Device ($remoteIp)",
-            transportType = TransportType.MDNS_WIFI,
-            socket = socket
-        )
+        var connection: StreamPeerConnection? = null
         try {
-            syncEngine.syncWithPeer(connection)
+            val conn = StreamPeerConnection(
+                peerId = peerId,
+                peerName = "Nearby Device ($remoteIp)",
+                transportType = TransportType.MDNS_WIFI,
+                socket = socket
+            )
+            connection = conn
+            syncEngine.syncWithPeer(conn)
         } catch (e: Exception) {
             Log.e(tag, "Inbound sync failed with $remoteIp: ${e.message}")
         } finally {
-            connection.close()
+            connection?.close()
+            if (connection == null) {
+                try { socket.close() } catch (_: Exception) {}
+            }
             val remainingForIp = perIpCount.decrementAndGet().coerceAtLeast(0)
             activeInboundCount.decrementAndGet()
             if (remainingForIp == 0 && peerId.startsWith("direct_")) {
@@ -1062,15 +1078,19 @@ class MdnsWifiTransport(
 
                         var socket: Socket? = null
                         for ((h, p) in candidateHosts) {
+                            var attemptSocket: Socket? = null
                             try {
                                 Log.i(tag, "Attempting connection to $peerName at $h:$p (attempt $attempt)")
                                 val s = Socket()
+                                attemptSocket = s
                                 s.tcpNoDelay = true
                                 s.connect(java.net.InetSocketAddress(h, p), 3500)
                                 socket = s
+                                attemptSocket = null
                                 Log.i(tag, "Connected to $peerName at $h:$p")
                                 break
                             } catch (e: Exception) {
+                                try { attemptSocket?.close() } catch (_: Exception) {}
                                 Log.w(tag, "Failed to connect to $h:$p: ${e.message}")
                             }
                         }
