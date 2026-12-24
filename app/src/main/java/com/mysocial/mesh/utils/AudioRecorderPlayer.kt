@@ -268,6 +268,7 @@ class VoicePlayer(
             player?.start()
             _isPlaying.value = true
             val totalDuration = (player?.duration ?: 1).toFloat().coerceAtLeast(1f)
+            tickerJob?.cancel()
             tickerJob = scope.launch(Dispatchers.Default) {
                 while (isActive && _isPlaying.value) {
                     try {

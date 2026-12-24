@@ -282,4 +282,56 @@ class BlobTransferEngineTest {
         engineA.notifyPeerIdentified("conn2", "author2", "Bob")
         assertEquals("Listener should not be invoked after removal", 1, callCount)
     }
+
+    @Test
+    fun testUnsolicitedAndCorruptBlobChunksHandledSafely() = runBlocking {
+        // 1. Unsolicited chunk with no manifest must be ignored
+        val fakeHash = "1111111111111111111111111111111111111111111111111111111111111111"
+        val (connA, connB) = MemoryPeerConnection.createPaired(
+            peerAId = cryptoA.authorId,
+            peerAName = "NodeA",
+            peerBId = cryptoB.authorId,
+            peerBName = "NodeB"
+        )
+        val unsolicitedChunk = GossipMessage.BlobChunk(
+            blobHash = fakeHash,
+            chunkIndex = 0,
+            totalChunks = 1,
+            bytesBase64 = android.util.Base64.encodeToString(byteArrayOf(1, 2, 3), android.util.Base64.NO_WRAP)
+        )
+        connA.send(unsolicitedChunk)
+        connA.close()
+        engineB.syncBlobsWithPeer(connB)
+        assertEquals("Unsolicited blob chunk without manifest must not be stored", 0, dbB.blobDao().getReceivedChunksCount(fakeHash))
+
+        // 2. Corrupt chunk for an active manifest must be cleared on SHA-256 mismatch so retry is possible
+        val expectedHash = "2222222222222222222222222222222222222222222222222222222222222222"
+        dbB.blobDao().upsertManifest(
+            BlobManifestEntity(
+                blobHash = expectedHash,
+                totalBytes = 3,
+                chunkCount = 1,
+                mimeType = "image/webp",
+                isComplete = false
+            )
+        )
+        val (connA2, connB2) = MemoryPeerConnection.createPaired(
+            peerAId = cryptoA.authorId,
+            peerAName = "NodeA",
+            peerBId = cryptoB.authorId,
+            peerBName = "NodeB"
+        )
+        connA2.send(
+            GossipMessage.BlobChunk(
+                blobHash = expectedHash,
+                chunkIndex = 0,
+                totalChunks = 1,
+                bytesBase64 = android.util.Base64.encodeToString(byteArrayOf(9, 9, 9), android.util.Base64.NO_WRAP)
+            )
+        )
+        connA2.close()
+        engineB.syncBlobsWithPeer(connB2)
+        assertFalse("Corrupt blob must remain incomplete", dbB.blobDao().getManifest(expectedHash)?.isComplete == true)
+        assertEquals("Corrupt chunks must be cleared so subsequent syncs retry", 0, dbB.blobDao().getReceivedChunksCount(expectedHash))
+    }
 }

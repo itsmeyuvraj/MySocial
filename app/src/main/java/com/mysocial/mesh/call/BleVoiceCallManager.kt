@@ -287,6 +287,10 @@ class BleVoiceCallManager(
     }
 
     private fun handleIncomingTcpSocket(socket: Socket) {
+        if (isReleased.get() || _activeSession.value?.state != CallState.CONNECTING) {
+            try { socket.close() } catch (_: Exception) {}
+            return
+        }
         val stream = TcpCallAudioStream(socket)
         if (setActiveStream(stream)) {
             Log.i(tag, "Accepted TCP audio stream from ${socket.inetAddress?.hostAddress}:${socket.port}")
@@ -297,6 +301,10 @@ class BleVoiceCallManager(
     }
 
     private fun handleIncomingL2capSocket(socket: BluetoothSocket) {
+        if (isReleased.get() || _activeSession.value?.state != CallState.CONNECTING) {
+            try { socket.close() } catch (_: Exception) {}
+            return
+        }
         val stream = BluetoothCallAudioStream(socket)
         if (setActiveStream(stream)) {
             Log.i(tag, "Accepted L2CAP audio stream from ${socket.remoteDevice?.address}")
@@ -714,10 +722,20 @@ class BleVoiceCallManager(
                     }
                     val candidateMacs = resolveCandidateBleAddresses(discoveredMac, bondedAddresses)
                     for (mac in candidateMacs) {
+                        if (_activeSession.value?.state != CallState.CONNECTING || isReleased.get()) return@launch
                         try {
                             val device = bluetoothAdapter?.getRemoteDevice(mac) ?: continue
                             val btSocket = device.createInsecureL2capChannel(targetL2capPsm)
-                            btSocket.connect()
+                            try {
+                                btSocket.connect()
+                            } catch (e: Exception) {
+                                try { btSocket.close() } catch (_: Exception) {}
+                                throw e
+                            }
+                            if (_activeSession.value?.state != CallState.CONNECTING || isReleased.get()) {
+                                try { btSocket.close() } catch (_: Exception) {}
+                                return@launch
+                            }
                             Log.i(tag, "Connected outgoing L2CAP channel to $mac on PSM $targetL2capPsm")
                             val stream = BluetoothCallAudioStream(btSocket)
                             if (setActiveStream(stream)) {
@@ -769,14 +787,21 @@ class BleVoiceCallManager(
             }
 
             for ((host, p) in candidateHosts) {
-                if (activeAudioStream != null) break
+                if (activeAudioStream != null || _activeSession.value?.state != CallState.CONNECTING || isReleased.get()) break
+                var pendingSocket: Socket? = null
                 try {
                     val s = Socket()
+                    pendingSocket = s
                     s.tcpNoDelay = true
                     s.soTimeout = 0
                     s.connect(InetSocketAddress(host, p), 2500)
+                    if (_activeSession.value?.state != CallState.CONNECTING || isReleased.get()) {
+                        try { s.close() } catch (_: Exception) {}
+                        return@launch
+                    }
                     Log.i(tag, "Connected outgoing TCP audio socket to $host:$p")
                     val stream = TcpCallAudioStream(s)
+                    pendingSocket = null
                     if (setActiveStream(stream)) {
                         startCallAudio(stream)
                         return@launch
@@ -784,6 +809,7 @@ class BleVoiceCallManager(
                         s.close()
                     }
                 } catch (e: Exception) {
+                    try { pendingSocket?.close() } catch (_: Exception) {}
                     Log.d(tag, "Audio connect to $host:$p failed: ${e.message}")
                 }
             }
@@ -817,7 +843,16 @@ class BleVoiceCallManager(
         outgoingDialTimeoutJob = null
         incomingRingTimeoutJob?.cancel()
         incomingRingTimeoutJob = null
-        val current = _activeSession.value ?: return
+        val current = _activeSession.value
+        if (current == null || isReleased.get()) {
+            try { stream?.close() } catch (_: Exception) {}
+            synchronized(this) {
+                if (activeAudioStream === stream) {
+                    activeAudioStream = null
+                }
+            }
+            return
+        }
         _activeSession.value = current.copy(state = CallState.IN_CALL, startTimeMs = System.currentTimeMillis())
         isCallAudioRunning.set(true)
         requestAudioFocus()
@@ -1020,17 +1055,19 @@ class BleVoiceCallManager(
         if (key == null) return frame
         return try {
             val iv = ByteArray(12)
-            iv[0] = (sequence and 0xFF).toByte()
-            iv[1] = ((sequence shr 8) and 0xFF).toByte()
-            iv[2] = ((sequence shr 16) and 0xFF).toByte()
-            iv[3] = ((sequence shr 24) and 0xFF).toByte()
+            for (i in 0..7) {
+                iv[i] = ((sequence ushr (i * 8)) and 0xFF).toByte()
+            }
+            // Distinguish caller vs callee direction so both peers never reuse the same AES-GCM nonce
+            iv[11] = if (_activeSession.value?.isCaller == true) 1 else 0
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
             val encrypted = cipher.doFinal(frame)
             iv + encrypted
         } catch (e: Exception) {
-            frame
+            Log.w(tag, "Failed to encrypt voice frame: ${e.message}")
+            ByteArray(0)
         }
     }
 
@@ -1044,7 +1081,7 @@ class BleVoiceCallManager(
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             cipher.doFinal(ciphertext)
         } catch (e: Exception) {
-            if (data.size == VoiceCodec.ENCODED_FRAME_BYTES) data else null
+            null
         }
     }
 
@@ -1116,6 +1153,7 @@ class BleVoiceCallManager(
         try { activeAudioStream?.close() } catch (_: Exception) {}
         activeAudioStream = null
         sessionAesKey = null
+        sendSequence.set(0L)
         try {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             audioManager?.mode = AudioManager.MODE_NORMAL

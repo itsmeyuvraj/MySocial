@@ -164,7 +164,7 @@ object MediaProcessor {
         require(isValidBlobHash(blobHash)) { "Invalid blobHash format: $blobHash" }
         val blobsDir = getBlobsDirectory(context)
         val file = File(blobsDir, "$blobHash.blob")
-        val canonicalBlobsDir = blobsDir.canonicalPath
+        val canonicalBlobsDir = blobsDir.canonicalPath + File.separator
         val canonicalFile = file.canonicalPath
         if (!canonicalFile.startsWith(canonicalBlobsDir)) {
             throw SecurityException("Path traversal attempt detected in blobHash: $blobHash")

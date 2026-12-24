@@ -122,7 +122,9 @@ object LocationHelper {
             try {
                 if (lm.isProviderEnabled(provider)) {
                     val loc = lm.getLastKnownLocation(provider) ?: continue
-                    if (bestLocation == null || loc.accuracy < (bestLocation?.accuracy ?: Float.MAX_VALUE)) {
+                    val candidateAccuracy = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
+                    val bestAccuracy = bestLocation?.let { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE } ?: Float.MAX_VALUE
+                    if (bestLocation == null || candidateAccuracy < bestAccuracy) {
                         bestLocation = loc
                     }
                 }

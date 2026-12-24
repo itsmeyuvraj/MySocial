@@ -126,7 +126,8 @@ class IdentityViewModel(
 
     fun processScannedQr(scannedText: String, onResult: (success: Boolean, message: String) -> Unit): kotlinx.coroutines.Job {
         return viewModelScope.launch {
-            val trustData = TrustQrUtils.parseAndVerifyTrustPayload(scannedText)
+            val trimmedScan = scannedText.trim()
+            val trustData = TrustQrUtils.parseAndVerifyTrustPayload(trimmedScan)
             if (trustData != null && trustData.isValidSignature) {
                 repository.toggleFollow(trustData.authorId, true)
                 repository.setVerifiedInPerson(trustData.authorId, true)
@@ -135,6 +136,8 @@ class IdentityViewModel(
                     repository.upsertFriendProfile(trustData.authorId, cleanFriendName)
                 }
                 onResult(true, "Added ${cleanFriendName ?: "Friend"} as verified friend!")
+            } else if (trustData != null && trimmedScan.startsWith("mysocial://trust?")) {
+                onResult(false, "Invalid or tampered QR signature")
             } else if (trustData != null) {
                 repository.toggleFollow(trustData.authorId, true)
                 val cleanFriendName = trustData.displayName.takeIf { it.isNotBlank() && it != "User" && it != "MeshPeer" }
@@ -143,7 +146,7 @@ class IdentityViewModel(
                 }
                 onResult(true, "Added ${cleanFriendName ?: "Friend"} as friend")
             } else {
-                val raw = scannedText.trim()
+                val raw = trimmedScan
                 val id = if (raw.contains("authorId=")) {
                     raw.substringAfter("authorId=").substringBefore("&")
                 } else if (raw.isNotBlank()) {

@@ -153,8 +153,9 @@ class CompassDirectionFinder(context: Context) : SensorEventListener {
             val dLon = Math.toRadians(lon2 - lon1)
             val sinDlat = sin(dLat / 2)
             val sinDlon = sin(dLon / 2)
-            val a = sinDlat * sinDlat + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sinDlon * sinDlon
-            val c = 2 * atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
+            val a = (sinDlat * sinDlat + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sinDlon * sinDlon)
+                .coerceIn(0.0, 1.0)
+            val c = 2 * atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
             return r * c
         }
 

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -844,6 +845,12 @@ fun MessageBubble(
                     if (isOutgoing) {
                         Spacer(modifier = Modifier.width(4.dp))
                         when (message.status) {
+                            -1 -> Icon(
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = "Failed",
+                                tint = Color(0xFFFFB4AB),
+                                modifier = Modifier.size(12.dp)
+                            )
                             0 -> Icon(
                                 imageVector = Icons.Filled.Schedule,
                                 contentDescription = "Sending",
@@ -869,10 +876,10 @@ fun MessageBubble(
                                 modifier = Modifier.size(13.dp)
                             )
                             else -> Icon(
-                                imageVector = Icons.Filled.DoneAll,
-                                contentDescription = "Delivered",
-                                tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(13.dp)
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = "Failed",
+                                tint = Color(0xFFFFB4AB),
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }

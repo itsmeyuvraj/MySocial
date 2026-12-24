@@ -789,7 +789,7 @@ class MeshRepository(
                     onContentPublished?.invoke()
                     Result.success(entity.copy(status = 1))
                 } else {
-                    db.directMessageDao().updateMessageStatus(payload.messageId, 2) // 2 = FAILED
+                    db.directMessageDao().updateMessageStatus(payload.messageId, -1) // -1 = FAILED
                     Result.failure(result.exceptionOrNull() ?: IllegalStateException("Failed to publish direct message"))
                 }
             } catch (e: Exception) {
@@ -859,7 +859,7 @@ class MeshRepository(
                     onContentPublished?.invoke()
                     Result.success(entity.copy(status = 1))
                 } else {
-                    db.directMessageDao().updateMessageStatus(payload.messageId, 2) // 2 = FAILED
+                    db.directMessageDao().updateMessageStatus(payload.messageId, -1) // -1 = FAILED
                     Result.failure(result.exceptionOrNull() ?: IllegalStateException("Failed to publish direct message with media"))
                 }
             } catch (e: Exception) {
@@ -937,6 +937,15 @@ class MeshRepository(
     suspend fun deleteDirectMessage(messageId: String) {
         withContext(Dispatchers.IO) {
             db.directMessageDao().deleteMessage(messageId)
+        }
+    }
+
+    /**
+     * Deletes an entire 1-on-1 conversation thread locally.
+     */
+    suspend fun deleteConversation(peerId: String) {
+        withContext(Dispatchers.IO) {
+            db.directMessageDao().deleteConversation(peerId)
         }
     }
 
