@@ -137,11 +137,11 @@ fun MessagesListScreen(
     Scaffold(
         topBar = {
             Surface(
-                color = FbSurface,
+                color = FbBackground,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -162,26 +162,26 @@ fun MessagesListScreen(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Chats",
+                                    color = FbTextPrimary,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "Messages",
-                                        color = FbTextPrimary,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
                                         imageVector = Icons.Filled.Lock,
                                         contentDescription = "Encrypted",
                                         tint = FacebookBlue,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "End-to-end encrypted",
+                                        color = FbTextSecondary,
+                                        fontSize = 12.sp
                                     )
                                 }
-                                Text(
-                                    text = "End-to-end encrypted • Peer-to-peer",
-                                    color = FbTextSecondary,
-                                    fontSize = 11.sp
-                                )
                             }
 
                             // Header Action Buttons for Groups
@@ -219,22 +219,22 @@ fun MessagesListScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(FbSurfaceElevated)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(FbSurface)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Search,
                                 contentDescription = null,
                                 tint = FbTextSecondary,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(modifier = Modifier.weight(1f)) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
-                                        text = if (selectedTab == 0) "Search messages..." else "Search groups...",
+                                        text = if (selectedTab == 0) "Search chats or groups" else "Search groups",
                                         color = FbTextSecondary,
                                         fontSize = 14.sp
                                     )
@@ -266,56 +266,56 @@ fun MessagesListScreen(
                         }
                     }
 
-                    // Instagram-Style Clean Underline Tabs
-                    Row(
+                    // Two-segment pill switcher
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(FbSurface)
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        color = FbSurface
                     ) {
-                        Column(
-                            modifier = Modifier.clickable { selectedTab = 0 },
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Direct",
-                                fontSize = 14.5.sp,
-                                fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selectedTab == 0) FbTextPrimary else FbTextSecondary,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
                             Box(
                                 modifier = Modifier
-                                    .width(42.dp)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(if (selectedTab == 0) FbTextPrimary else Color.Transparent)
-                            )
-                        }
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (selectedTab == 0) FbSurfaceElevated else Color.Transparent)
+                                    .clickable { selectedTab = 0 }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Messages",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (selectedTab == 0) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selectedTab == 0) FbTextPrimary else FbTextSecondary
+                                )
+                            }
 
-                        Column(
-                            modifier = Modifier.clickable { selectedTab = 1 },
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = if (groups.isNotEmpty()) "Groups (${groups.size})" else "Groups",
-                                fontSize = 14.5.sp,
-                                fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selectedTab == 1) FbTextPrimary else FbTextSecondary,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
                             Box(
                                 modifier = Modifier
-                                    .width(42.dp)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(if (selectedTab == 1) FbTextPrimary else Color.Transparent)
-                            )
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (selectedTab == 1) FbSurfaceElevated else Color.Transparent)
+                                    .clickable { selectedTab = 1 }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (groups.isNotEmpty()) "Groups (${groups.size})" else "Groups",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selectedTab == 1) FbTextPrimary else FbTextSecondary
+                                )
+                            }
                         }
                     }
-                    HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
                 }
             }
         },

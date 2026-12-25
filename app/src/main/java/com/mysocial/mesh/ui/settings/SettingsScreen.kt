@@ -560,11 +560,10 @@ fun MeshSyncScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .border(0.5.dp, FbBorder, RoundedCornerShape(12.dp)),
+                    .padding(horizontal = 16.dp),
                 colors = CardDefaults.cardColors(containerColor = FbSurface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -595,7 +594,7 @@ fun MeshSyncScreen(
                                 Toast.makeText(context, "Syncing with nearby peers...", Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = FacebookBlue),
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(20.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Sync,
@@ -604,31 +603,46 @@ fun MeshSyncScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Force Sync", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Force sync", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("BLE: $bleCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("Wi-Fi: $wifiCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("Aware: $awareCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("iOS: $iosCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("BLE", color = FbTextSecondary, fontSize = 11.5.sp)
+                            Text("$bleCount", color = FbTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Wi-Fi", color = FbTextSecondary, fontSize = 11.5.sp)
+                            Text("$wifiCount", color = FbTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Aware", color = FbTextSecondary, fontSize = 11.5.sp)
+                            Text("$awareCount", color = FbTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("LoRa", color = FbTextSecondary, fontSize = 11.5.sp)
+                            Text(
+                                if (loraState == com.mysocial.mesh.lora.LoraConnectionState.DISCONNECTED) "Off" else "On",
+                                color = FbTextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("LoRa: ${loraState.name}", color = FbTextSecondary, fontSize = 11.5.sp)
-                        Text("Entries: ${dbStats.totalEntries} • Authors: ${dbStats.totalAuthors}", color = FbTextSecondary, fontSize = 11.5.sp)
-                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "${dbStats.totalEntries} entries • ${dbStats.totalAuthors} authors",
+                        color = FbTextTertiary,
+                        fontSize = 11.5.sp
+                    )
                 }
             }
 
@@ -638,11 +652,10 @@ fun MeshSyncScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .border(0.5.dp, FbBorder, RoundedCornerShape(12.dp)),
+                    .padding(horizontal = 16.dp),
                 colors = CardDefaults.cardColors(containerColor = FbSurface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Column(
                     modifier = Modifier

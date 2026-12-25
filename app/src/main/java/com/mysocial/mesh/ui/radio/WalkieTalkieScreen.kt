@@ -85,6 +85,7 @@ import com.mysocial.mesh.ui.theme.FbSurface
 import com.mysocial.mesh.ui.theme.FbSurfaceElevated
 import com.mysocial.mesh.ui.theme.FbTextPrimary
 import com.mysocial.mesh.ui.theme.FbTextSecondary
+import com.mysocial.mesh.ui.theme.FbTextTertiary
 import kotlinx.coroutines.delay
 
 @Composable
@@ -152,7 +153,6 @@ fun WalkieTalkieScreen(
                     isRecording = isRecording,
                     isPlaying = isPlaying
                 )
-                HorizontalDivider(color = FbBorder, thickness = 0.5.dp)
             }
 
             // Live Radio Status Sub-Banner
@@ -451,69 +451,52 @@ private fun RadioHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(FbSurface)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .background(FbBackground)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(FbRed.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Radio,
-                    contentDescription = null,
-                    tint = FbRed,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(
-                    text = "Walkie-Talkie",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FbTextPrimary
-                )
-                Text(
-                    text = "Off-grid PTT radio • 16kHz PCM",
-                    fontSize = 12.sp,
-                    color = FbTextSecondary
-                )
-            }
+        Column {
+            Text(
+                text = "Walkie-Talkie",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = FbTextPrimary
+            )
+            Text(
+                text = "Off-grid voice • $peersCount nearby",
+                fontSize = 12.5.sp,
+                color = FbTextSecondary
+            )
         }
 
-        // Peers Badge / Dynamic Status
+        // Dynamic Status Pill
         val statusBg = when {
-            isRecording -> FbRed.copy(alpha = 0.15f)
-            isPlaying -> FacebookBlue.copy(alpha = 0.15f)
-            peersCount > 0 -> Color(0xFF2E7D32).copy(alpha = 0.15f)
-            else -> FbSurfaceElevated
+            isRecording -> FbRed.copy(alpha = 0.16f)
+            isPlaying -> FacebookBlue.copy(alpha = 0.16f)
+            peersCount > 0 -> Color(0xFF10B981).copy(alpha = 0.14f)
+            else -> FbSurface
         }
         val statusText = when {
-            isRecording -> "Transmitting"
+            isRecording -> "Live"
             isPlaying -> "Receiving"
-            peersCount == 1 -> "1 peer nearby"
-            else -> "$peersCount peers nearby"
+            peersCount > 0 -> "Ready"
+            else -> "Standby"
         }
         val statusColor = when {
             isRecording -> FbRed
             isPlaying -> FacebookBlue
-            peersCount > 0 -> Color(0xFF4CAF50)
+            peersCount > 0 -> Color(0xFF10B981)
             else -> FbTextSecondary
         }
 
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(20.dp),
             color = statusBg,
-            border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.3f))
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, statusColor.copy(alpha = 0.25f))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -540,57 +523,32 @@ private fun RadioStatusSubBanner(
     isPlaying: Boolean,
     lastBurst: PttVoiceBurstPayload?
 ) {
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isRecording -> FbRed.copy(alpha = 0.12f)
-            isPlaying -> FacebookBlue.copy(alpha = 0.12f)
-            else -> FbSurfaceElevated.copy(alpha = 0.5f)
-        },
-        label = "sub_banner_bg"
-    )
-
     val textColor = when {
         isRecording -> FbRed
         isPlaying -> FacebookBlue
-        else -> FbTextSecondary
+        else -> FbTextTertiary
     }
 
     val bannerText = when {
-        isRecording -> "🎙️ Microphone Live • Transmitting..."
-        isPlaying -> "🔊 Speaker Live • Incoming voice from ${lastBurst?.senderDisplayName ?: "Peer"}"
-        else -> "⚡ Frequency clear • Ready to talk"
+        isRecording -> "Transmitting live..."
+        isPlaying -> "Incoming voice from ${lastBurst?.senderDisplayName ?: "Peer"}"
+        else -> "Frequency clear"
     }
 
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = bgColor
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = bannerText,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "Half-duplex",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = FbTextSecondary
-            )
-        }
+        Text(
+            text = bannerText,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -638,26 +596,24 @@ private fun CentralPttButtonStage(
             .height(230.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Concentric Expanding Outer Ripples when active
-        if (isRecording || isPlaying) {
-            val rippleColor = if (isRecording) FbRed else FacebookBlue
-            Box(
-                modifier = Modifier
-                    .size(230.dp)
-                    .scale(pulseScale)
-                    .clip(CircleShape)
-                    .background(rippleColor.copy(alpha = 0.12f))
-            )
-            Box(
-                modifier = Modifier
-                    .size(200.dp)
-                    .scale(pulseScale * 0.95f)
-                    .clip(CircleShape)
-                    .background(rippleColor.copy(alpha = 0.22f))
-            )
-        }
+        // Subtle calm halo rings (pulse when active)
+        val rippleColor = if (isPlaying) FacebookBlue else FbRed
+        Box(
+            modifier = Modifier
+                .size(224.dp)
+                .scale(if (isRecording || isPlaying) pulseScale else 1f)
+                .clip(CircleShape)
+                .background(rippleColor.copy(alpha = if (isRecording || isPlaying) 0.14f else 0.05f))
+        )
+        Box(
+            modifier = Modifier
+                .size(196.dp)
+                .scale(if (isRecording || isPlaying) pulseScale * 0.95f else 1f)
+                .clip(CircleShape)
+                .background(rippleColor.copy(alpha = if (isRecording || isPlaying) 0.22f else 0.08f))
+        )
 
-        // Main Heavy Physical-Style PTT Push Button
+        // Main Tactile PTT Push Button
         Surface(
             modifier = Modifier
                 .size(170.dp)
@@ -673,18 +629,14 @@ private fun CentralPttButtonStage(
                 },
             shape = CircleShape,
             color = buttonBgColor,
-            shadowElevation = if (isRecording) 16.dp else 8.dp,
+            shadowElevation = if (isRecording) 12.dp else 4.dp,
             border = androidx.compose.foundation.BorderStroke(
-                width = if (isRecording) 4.dp else 2.5.dp,
-                brush = Brush.radialGradient(
-                    colors = if (isRecording) {
-                        listOf(Color.White.copy(alpha = 0.6f), FbRed)
-                    } else if (isPlaying) {
-                        listOf(Color.White.copy(alpha = 0.6f), FacebookBlue)
-                    } else {
-                        listOf(FbBorder, FbSurfaceElevated)
-                    }
-                )
+                width = if (isRecording || isPlaying) 3.5.dp else 2.5.dp,
+                color = when {
+                    isRecording -> Color.White.copy(alpha = 0.65f)
+                    isPlaying -> Color.White.copy(alpha = 0.65f)
+                    else -> FbRed.copy(alpha = 0.9f)
+                }
             )
         ) {
             Column(

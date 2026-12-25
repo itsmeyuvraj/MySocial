@@ -369,6 +369,9 @@ fun FeedScreen(
                                     followedAuthorIds.contains(postWithAuthor.post.authorId)
                             PostCard(
                                 postWithAuthor = postWithAuthor,
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    .clip(RoundedCornerShape(20.dp)),
                                 onLikeClick = { viewModel.likePost(postWithAuthor.post.entryHash) },
                                 onReplyClick = {
                                     selectedPostForComments = postWithAuthor
@@ -554,19 +557,26 @@ fun InstagramTopBar(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = FbSurface,
+        color = FbBackground,
         shadowElevation = 0.dp
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 // Modern Wordmark & Active Mesh Indicator
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (activePeersCount > 0) FbGreen else FbTextTertiary)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "mysocial",
                         color = FbTextPrimary,
@@ -574,48 +584,37 @@ fun InstagramTopBar(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.6).sp
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    // Sleek Online Status Indicator
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (activePeersCount > 0) FbGreen else FbTextTertiary)
-                    )
                 }
 
-                // Instagram-Style Top Actions: Create (+) and Search & Settings
+                // Top Actions: Create (+), Search, Settings
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Create Post Action (+)
                     IconButton(
                         onClick = onCreateClick,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Add,
                             contentDescription = "Create Post",
                             tint = FbTextPrimary,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
 
-                    // Search
                     IconButton(
                         onClick = onSearchClick,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "Search",
                             tint = FbTextPrimary,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
-                    // Settings Menu
                     SettingsMenuButton(
                         onNavigateToAppearance = onNavigateToAppearance,
                         onNavigateToMeshSync = onNavigateToMeshSync,
@@ -624,7 +623,6 @@ fun InstagramTopBar(
                     )
                 }
             }
-            HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
         }
     }
 }
@@ -885,56 +883,54 @@ fun InstagramFeedTabs(
     activePeersCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .background(FbSurface)
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .background(FbBackground)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = FbSurface
     ) {
-        // Nearby / For You Tab
-        Column(
-            modifier = Modifier.clickable { onSelectFilter(true) },
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Nearby",
-                fontSize = 15.sp,
-                fontWeight = if (isNearbyFilter) FontWeight.Bold else FontWeight.Medium,
-                color = if (isNearbyFilter) FbTextPrimary else FbTextSecondary,
-                fontFamily = FontFamily.SansSerif,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
             Box(
                 modifier = Modifier
-                    .width(42.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(if (isNearbyFilter) FbTextPrimary else Color.Transparent)
-            )
-        }
+                    .weight(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (isNearbyFilter) FbSurfaceElevated else Color.Transparent)
+                    .clickable { onSelectFilter(true) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Nearby",
+                    fontSize = 14.sp,
+                    fontWeight = if (isNearbyFilter) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isNearbyFilter) FbTextPrimary else FbTextSecondary
+                )
+            }
 
-        // Friends Tab
-        Column(
-            modifier = Modifier.clickable { onSelectFilter(false) },
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Friends",
-                fontSize = 15.sp,
-                fontWeight = if (!isNearbyFilter) FontWeight.Bold else FontWeight.Medium,
-                color = if (!isNearbyFilter) FbTextPrimary else FbTextSecondary,
-                fontFamily = FontFamily.SansSerif,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
             Box(
                 modifier = Modifier
-                    .width(42.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(if (!isNearbyFilter) FbTextPrimary else Color.Transparent)
-            )
+                    .weight(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (!isNearbyFilter) FbSurfaceElevated else Color.Transparent)
+                    .clickable { onSelectFilter(false) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Following",
+                    fontSize = 14.sp,
+                    fontWeight = if (!isNearbyFilter) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (!isNearbyFilter) FbTextPrimary else FbTextSecondary
+                )
+            }
         }
     }
 }

@@ -142,28 +142,27 @@ fun IdentityScreen(
         color = FbBackground
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Instagram-Style Top Bar
+            // Minimal Profile Top Bar
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = FbSurface
+                color = FbBackground
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = displayName.lowercase().replace(" ", "_"),
                         color = FbTextPrimary,
-                        fontSize = 20.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     VerifiedBadge(size = 16.dp)
                 }
             }
-            HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
