@@ -907,21 +907,16 @@ fun MessageBubble(
         horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
     ) {
         val bubbleShape = RoundedCornerShape(
-            topStart = 16.dp,
-            topEnd = 16.dp,
-            bottomStart = if (isOutgoing) 16.dp else 4.dp,
-            bottomEnd = if (isOutgoing) 4.dp else 16.dp
+            topStart = 18.dp,
+            topEnd = 18.dp,
+            bottomStart = if (isOutgoing) 18.dp else 6.dp,
+            bottomEnd = if (isOutgoing) 6.dp else 18.dp
         )
         Box(
             modifier = Modifier
                 .widthIn(max = 290.dp)
                 .clip(bubbleShape)
-                .background(if (isOutgoing) FacebookBlue else FbSurfaceElevated)
-                .border(
-                    width = if (isOutgoing) 0.dp else 0.8.dp,
-                    color = if (isOutgoing) Color.Transparent else FbBorder,
-                    shape = bubbleShape
-                )
+                .background(if (isOutgoing) FacebookBlue else FbSurface)
                 .combinedClickable(
                     onClick = { /* Bubble tap */ },
                     onLongClick = {

@@ -244,32 +244,29 @@ fun RadarScreen(
 fun NearbyHeader() {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = FbSurface
+        color = FbBackground
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NearbyPulseIcon()
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "Discover People",
-                        color = FbTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Offline Bluetooth & Wi-Fi mesh network",
-                        color = FbTextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NearbyPulseIcon()
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "People",
+                    color = FbTextPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Bluetooth & Wi-Fi mesh discovery",
+                    color = FbTextSecondary,
+                    fontSize = 12.5.sp
+                )
             }
-            HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
         }
     }
 }

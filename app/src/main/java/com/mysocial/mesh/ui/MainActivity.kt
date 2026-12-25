@@ -516,14 +516,22 @@ class MainActivity : ComponentActivity() {
                                 containerColor = FbSurface,
                                 contentColor = FbTextPrimary,
                                 tonalElevation = 0.dp,
-                                modifier = Modifier.height(54.dp)
+                                modifier = Modifier.height(68.dp)
                             ) {
                                 NavigationTab.values().forEachIndexed { index, tab ->
                                     val isSelected = selectedTab == index
                                     NavigationBarItem(
                                         selected = isSelected,
                                         onClick = { selectedTab = index },
-                                        alwaysShowLabel = false,
+                                        alwaysShowLabel = true,
+                                        label = {
+                                            Text(
+                                                text = tab.title,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        },
                                         icon = {
                                             if (tab == NavigationTab.CHATS && totalUnreadCount > 0) {
                                                 BadgedBox(
@@ -543,21 +551,21 @@ class MainActivity : ComponentActivity() {
                                                     Icon(
                                                         imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                                         contentDescription = tab.title,
-                                                        modifier = Modifier.size(26.dp)
+                                                        modifier = Modifier.size(22.dp)
                                                     )
                                                 }
                                             } else {
                                                 Icon(
                                                     imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                                     contentDescription = tab.title,
-                                                    modifier = Modifier.size(26.dp)
+                                                    modifier = Modifier.size(22.dp)
                                                 )
                                             }
                                         },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = FbTextPrimary,
-                                            selectedTextColor = FbTextPrimary,
-                                            indicatorColor = Color.Transparent,
+                                            selectedIconColor = FacebookBlue,
+                                            selectedTextColor = FacebookBlue,
+                                            indicatorColor = FacebookBlueLight,
                                             unselectedIconColor = FbTextSecondary,
                                             unselectedTextColor = FbTextSecondary
                                         )
