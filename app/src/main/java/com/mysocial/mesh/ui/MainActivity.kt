@@ -456,6 +456,8 @@ class MainActivity : ComponentActivity() {
         val radarViewModel = remember { RadarViewModel(repository, getService = { syncService }) }
         val identityViewModel = remember { IdentityViewModel(repository) }
         val settingsViewModel = remember { SettingsViewModel(repository) }
+        val walkieTalkieViewModel = remember { WalkieTalkieViewModel(repository) }
+        val messagesViewModel = remember { MessagesViewModel(repository) }
 
         val updateScope = rememberCoroutineScope()
         val updateManager = remember { UpdateManager(this@MainActivity) }
@@ -605,7 +607,8 @@ class MainActivity : ComponentActivity() {
                         )
                         SettingsSubScreen.MESH_SYNC -> MeshSyncScreen(
                             viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null }
+                            onNavigateBack = { currentSettingsSubScreen = null },
+                            onForceSync = { syncService?.forceSyncAll() }
                         )
                         SettingsSubScreen.MULE_STORAGE -> MuleStorageScreen(
                             viewModel = settingsViewModel,
@@ -672,22 +675,16 @@ class MainActivity : ComponentActivity() {
                                         activeChatPeer = Pair(peerId, peerName)
                                     }
                                 )
-                                2 -> {
-                                    val walkieTalkieViewModel = remember { WalkieTalkieViewModel(repository) }
-                                    WalkieTalkieScreen(viewModel = walkieTalkieViewModel)
-                                }
-                                3 -> {
-                                    val messagesViewModel = remember { MessagesViewModel(repository) }
-                                    MessagesListScreen(
-                                        viewModel = messagesViewModel,
-                                        onNavigateBack = { selectedTab = 0 },
-                                        onOpenChat = { peerId, peerName ->
-                                            activeChatPeer = Pair(peerId, peerName)
-                                        },
-                                        initialGroupId = pendingGroupId,
-                                        onClearInitialGroupId = { pendingGroupId = null }
-                                    )
-                                }
+                                2 -> WalkieTalkieScreen(viewModel = walkieTalkieViewModel)
+                                3 -> MessagesListScreen(
+                                    viewModel = messagesViewModel,
+                                    onNavigateBack = { selectedTab = 0 },
+                                    onOpenChat = { peerId, peerName ->
+                                        activeChatPeer = Pair(peerId, peerName)
+                                    },
+                                    initialGroupId = pendingGroupId,
+                                    onClearInitialGroupId = { pendingGroupId = null }
+                                )
                                 4 -> IdentityScreen(viewModel = identityViewModel)
                             }
 

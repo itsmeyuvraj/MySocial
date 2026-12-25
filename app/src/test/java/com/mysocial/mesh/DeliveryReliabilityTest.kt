@@ -292,4 +292,83 @@ class DeliveryReliabilityTest {
                 com.mysocial.mesh.update.PeerApkUpdateManager.DEFAULT_APK_SERVER_PORT != 42531
         )
     }
+
+    @Test
+    fun testDirectMessageReceiptRejectsSpoofedRecipient() = runBlocking {
+        val repoA = MeshRepository(dbA, cryptoA, engineA)
+        val sent = repoA.sendDirectMessage(cryptoB.authorId, "Private ping").getOrThrow()
+        assertEquals(1, dbA.directMessageDao().observeMessagesForPeer(cryptoB.authorId).first().first().status)
+
+        val cryptoEve = CryptoManager.createInMemory(seed = ByteArray(32) { 91 })
+        val now = System.currentTimeMillis()
+        // Case 1: Eve signs receipt claiming recipientId = Eve
+        val eveReceipt = com.mysocial.mesh.model.DirectMessageReceiptPayload(
+            messageId = sent.messageId,
+            originalSenderId = cryptoA.authorId,
+            recipientId = cryptoEve.authorId,
+            status = 3,
+            timestamp = now
+        ).toJson()
+        val eveSig = cryptoEve.signEntry(1L, null, now, ContentType.DIRECT_MESSAGE_RECEIPT.name, eveReceipt)
+        val eveHash = CryptoManager.computeEntryHash(
+            cryptoEve.authorId, 1L, null, now, ContentType.DIRECT_MESSAGE_RECEIPT.name, eveReceipt, eveSig
+        )
+        dbA.insertAndProject(
+            LogEntry(
+                authorId = cryptoEve.authorId,
+                sequence = 1L,
+                previousHash = null,
+                timestamp = now,
+                contentType = ContentType.DIRECT_MESSAGE_RECEIPT,
+                contentJson = eveReceipt,
+                signature = eveSig,
+                entryHash = eveHash
+            )
+        )
+        assertEquals(
+            "Spoofed receipt from unrelated peer must not update status",
+            1,
+            dbA.directMessageDao().observeMessagesForPeer(cryptoB.authorId).first().first().status
+        )
+
+        // Case 2: Actual recipient Bob signs receipt -> status advances to 2
+        val bobReceipt = com.mysocial.mesh.model.DirectMessageReceiptPayload(
+            messageId = sent.messageId,
+            originalSenderId = cryptoA.authorId,
+            recipientId = cryptoB.authorId,
+            status = 2,
+            timestamp = now + 10
+        ).toJson()
+        val bobSig = cryptoB.signEntry(1L, null, now + 10, ContentType.DIRECT_MESSAGE_RECEIPT.name, bobReceipt)
+        val bobHash = CryptoManager.computeEntryHash(
+            cryptoB.authorId, 1L, null, now + 10, ContentType.DIRECT_MESSAGE_RECEIPT.name, bobReceipt, bobSig
+        )
+        dbA.insertAndProject(
+            LogEntry(
+                authorId = cryptoB.authorId,
+                sequence = 1L,
+                previousHash = null,
+                timestamp = now + 10,
+                contentType = ContentType.DIRECT_MESSAGE_RECEIPT,
+                contentJson = bobReceipt,
+                signature = bobSig,
+                entryHash = bobHash
+            )
+        )
+        assertEquals(
+            "Genuine receipt from recipient must advance status to DELIVERED (2)",
+            2,
+            dbA.directMessageDao().observeMessagesForPeer(cryptoB.authorId).first().first().status
+        )
+    }
+
+    @Test
+    fun testUpdateManagerIsNewerVersionHandlesPrereleaseSuffix() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val updater = com.mysocial.mesh.utils.UpdateManager(context)
+        assertTrue(updater.isNewerVersion("v1.0.3", "1.0.3-dev.20"))
+        assertTrue(updater.isNewerVersion("v1.0.4", "1.0.3-dev.20"))
+        assertTrue(!updater.isNewerVersion("1.0.3-dev.20", "v1.0.3"))
+        assertTrue(!updater.isNewerVersion("v1.0.3", "1.0.3"))
+    }
 }

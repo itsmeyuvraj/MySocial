@@ -105,5 +105,34 @@ class LoraMeshBridgeTest {
         assertEquals("sha256_hash_123456", parsedJson.getString("hash"))
         assertEquals("Urgent medical assistance required at Sector 7", parsedJson.getString("text"))
     }
+
+    @Test
+    fun testExtractFramesHandlesFragmentedCoalescedAndNoisyStreams() {
+        val p1 = LoraPacket(LoraPacket.TYPE_SOS_ALERT, 1, "SOS-1".toByteArray(Charsets.UTF_8))
+        val p2 = LoraPacket(LoraPacket.TYPE_SHORT_POST, 2, "POST-2".toByteArray(Charsets.UTF_8))
+        val noise = byteArrayOf(0x00, 0x4C, 0x11, 0x52, 0x7F.toByte())
+        val stream = noise + p1.encode() + p2.encode()
+
+        val extracted = mutableListOf<LoraPacket>()
+        var pending = ByteArray(0)
+        // Feed stream in tiny arbitrary chunks to simulate RFCOMM fragmentation & coalescing
+        var pos = 0
+        val chunkSizes = intArrayOf(3, 4, 1, 7, 100)
+        var step = 0
+        while (pos < stream.size) {
+            val len = minOf(chunkSizes[step % chunkSizes.size], stream.size - pos)
+            val combined = pending + stream.copyOfRange(pos, pos + len)
+            val (packets, remainder) = LoraCompanionBridge.extractFrames(combined)
+            extracted.addAll(packets)
+            pending = remainder
+            pos += len
+            step++
+        }
+
+        assertEquals(2, extracted.size)
+        assertEquals(p1, extracted[0])
+        assertEquals(p2, extracted[1])
+        assertEquals(0, pending.size)
+    }
 }
 

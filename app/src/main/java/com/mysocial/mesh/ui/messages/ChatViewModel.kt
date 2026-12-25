@@ -172,6 +172,41 @@ class ChatViewModel(
         }
     }
 
+    fun retryMessage(message: DirectMessageEntity) {
+        if (!message.isOutgoing || _isSending.value) return
+        viewModelScope.launch {
+            _isSending.value = true
+            _errorMessage.value = null
+            try {
+                val result = if (message.mediaType != null && message.mediaBlobHash != null) {
+                    val manifest = repository.database.blobDao().getManifest(message.mediaBlobHash)
+                    repository.sendDirectMessageWithMedia(
+                        recipientAuthorId = peerAuthorId,
+                        text = message.text,
+                        mediaType = message.mediaType,
+                        blobHash = message.mediaBlobHash,
+                        mimeType = message.mediaMimeType ?: "application/octet-stream",
+                        totalBytes = manifest?.totalBytes ?: 0L,
+                        chunkCount = message.mediaChunkCount ?: manifest?.chunkCount ?: 0,
+                        durationMs = message.mediaDurationMs,
+                        microPreviewBase64 = message.mediaMicroPreviewBase64
+                    )
+                } else {
+                    repository.sendDirectMessage(peerAuthorId, message.text)
+                }
+                if (result.isSuccess) {
+                    repository.deleteDirectMessage(message.messageId)
+                } else {
+                    _errorMessage.value = result.exceptionOrNull()?.message ?: "Retry failed"
+                }
+            } catch (e: Exception) {
+                _errorMessage.value = "Retry failed: ${e.message}"
+            } finally {
+                _isSending.value = false
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         voiceRecorder.cancelRecording()

@@ -29,8 +29,8 @@ fun getGitVersionInfo(): Pair<Int, String> {
         }
         val aheadCount = aheadStdout.toString().trim().toIntOrNull() ?: 0
 
-        val code = (major * 10000 + minor * 100 + patch + aheadCount).coerceAtLeast(1)
-        val name = if (aheadCount > 0) "$major.$minor.${patch + aheadCount}" else "$major.$minor.$patch"
+        val code = (major * 1_000_000 + minor * 10_000 + patch * 100 + aheadCount.coerceAtMost(99)).coerceAtLeast(1)
+        val name = if (aheadCount > 0) "$major.$minor.$patch-dev.$aheadCount" else "$major.$minor.$patch"
         Pair(code, name)
     } catch (_: Exception) {
         Pair(10000, "1.0.0")

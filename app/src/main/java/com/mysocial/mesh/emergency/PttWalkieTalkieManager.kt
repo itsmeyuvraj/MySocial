@@ -179,6 +179,23 @@ class PttWalkieTalkieManager(
     private val _recordingError = MutableStateFlow<String?>(null)
     val recordingError: StateFlow<String?> = _recordingError.asStateFlow()
 
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private fun computeNormalizedRms(pcm: ByteArray, length: Int): Float {
+        if (length < 2) return 0f
+        val sampleCount = length / 2
+        var sumSq = 0.0
+        for (i in 0 until sampleCount) {
+            val b0 = pcm[i * 2].toInt() and 0xFF
+            val b1 = pcm[i * 2 + 1].toInt()
+            val sample = ((b1 shl 8) or b0).toShort().toDouble() / 32768.0
+            sumSq += sample * sample
+        }
+        val rms = kotlin.math.sqrt(sumSq / sampleCount).toFloat()
+        return (rms * 4.0f).coerceIn(0f, 1f)
+    }
+
     fun clearRecordingError() {
         _recordingError.value = null
     }
@@ -188,9 +205,10 @@ class PttWalkieTalkieManager(
     }
 
     private var recordingJob: Job? = null
+    @Volatile
     private var recordedBytesStream: ByteArrayOutputStream? = null
     private var recordingStartTime = 0L
-    @Volatile
+    private val recordLock = Any()
     private var activeAudioRecord: AudioRecord? = null
 
     fun setChannel(channel: String) {
@@ -217,16 +235,20 @@ class PttWalkieTalkieManager(
             return
         }
 
+        val previousJob = recordingJob
+        val sessionStream = ByteArrayOutputStream()
         requestTransientFocus(isRecording = true)
         _isRecording.value = true
         recordingStartTime = System.currentTimeMillis()
-        recordedBytesStream = ByteArrayOutputStream()
+        recordedBytesStream = sessionStream
 
         recordingJob = scope.launch(Dispatchers.IO) {
+            previousJob?.join()
+            var sessionRecord: AudioRecord? = null
             try {
                 if (!hasPermission) {
                     Log.w(TAG, "RECORD_AUDIO permission not granted in test harness, using simulated capture")
-                    simulateAudioCapture()
+                    simulateAudioCapture(sessionStream)
                     return@launch
                 }
 
@@ -261,10 +283,11 @@ class PttWalkieTalkieManager(
                 }
 
                 if (record.state == AudioRecord.STATE_INITIALIZED) {
-                    activeAudioRecord = record
+                    sessionRecord = record
+                    synchronized(recordLock) { activeAudioRecord = record }
                     record.startRecording()
                     val maxRecordingDurationMs = 60_000L
-                    while (_isRecording.value) {
+                    while (_isRecording.value && recordedBytesStream === sessionStream) {
                         if (System.currentTimeMillis() - recordingStartTime > maxRecordingDurationMs) {
                             Log.w(TAG, "Maximum voice burst duration (60s) reached, stopping recording automatically")
                             _isRecording.value = false
@@ -272,7 +295,8 @@ class PttWalkieTalkieManager(
                         }
                         val read = record.read(readChunk, 0, readChunk.size)
                         if (read > 0) {
-                            recordedBytesStream?.write(readChunk, 0, read)
+                            sessionStream.write(readChunk, 0, read)
+                            _audioLevel.value = computeNormalizedRms(readChunk, read)
                         } else if (read < 0) {
                             Log.w(TAG, "AudioRecord read error ($read), stopping recording")
                             _recordingError.value = "Microphone read error ($read)"
@@ -284,7 +308,7 @@ class PttWalkieTalkieManager(
                     try { record.release() } catch (_: Exception) {}
                     if (allowSimulatedFallback) {
                         Log.w(TAG, "AudioRecord failed to initialize in test harness, using simulated capture")
-                        simulateAudioCapture()
+                        simulateAudioCapture(sessionStream)
                     } else {
                         Log.w(TAG, "AudioRecord failed to initialize on device")
                         _recordingError.value = "Microphone is unavailable or in use"
@@ -294,26 +318,32 @@ class PttWalkieTalkieManager(
             } catch (e: Exception) {
                 if (allowSimulatedFallback) {
                     Log.w(TAG, "Microphone recording error in test harness, using simulated capture: ${e.message}")
-                    simulateAudioCapture()
+                    simulateAudioCapture(sessionStream)
                 } else {
                     Log.w(TAG, "Microphone recording error: ${e.message}")
                     _recordingError.value = "Could not record audio: ${e.message ?: "mic error"}"
                     _isRecording.value = false
                 }
             } finally {
-                try {
-                    activeAudioRecord?.stop()
-                } catch (_: Exception) {}
-                try {
-                    activeAudioRecord?.release()
-                } catch (_: Exception) {}
-                activeAudioRecord = null
+                _audioLevel.value = 0f
+                synchronized(recordLock) {
+                    val toRelease = sessionRecord ?: activeAudioRecord
+                    try {
+                        toRelease?.stop()
+                    } catch (_: Exception) {}
+                    try {
+                        toRelease?.release()
+                    } catch (_: Exception) {}
+                    if (activeAudioRecord === toRelease) {
+                        activeAudioRecord = null
+                    }
+                }
                 abandonTransientFocus(isRecording = true)
             }
         }
     }
 
-    private suspend fun simulateAudioCapture() {
+    private suspend fun simulateAudioCapture(targetStream: ByteArrayOutputStream) {
         val sampleRate = SAMPLE_RATE
         val durationMs = 100
         val numSamples = (sampleRate * durationMs) / 1000
@@ -326,24 +356,27 @@ class PttWalkieTalkieManager(
             dummyPcm[i * 2 + 1] = ((sampleVal.toInt() shr 8) and 0xFF).toByte()
         }
         val maxRecordingDurationMs = 60_000L
-        while (_isRecording.value) {
+        while (_isRecording.value && recordedBytesStream === targetStream) {
             if (System.currentTimeMillis() - recordingStartTime > maxRecordingDurationMs) {
                 _isRecording.value = false
                 break
             }
-            recordedBytesStream?.write(dummyPcm)
+            targetStream.write(dummyPcm)
+            _audioLevel.value = computeNormalizedRms(dummyPcm, dummyPcm.size)
             delay(100)
         }
     }
 
     fun cancelRecording() {
         _isRecording.value = false
-        try {
-            activeAudioRecord?.stop()
-        } catch (_: Exception) {}
+        recordedBytesStream = null
+        synchronized(recordLock) {
+            try {
+                activeAudioRecord?.stop()
+            } catch (_: Exception) {}
+        }
         recordingJob?.cancel()
         recordingJob = null
-        recordedBytesStream = null
         abandonTransientFocus(isRecording = true)
     }
 
@@ -355,10 +388,12 @@ class PttWalkieTalkieManager(
         channel: String = _selectedChannel.value
     ): Result<PttVoiceBurstPayload> = withContext(Dispatchers.IO) {
         _isRecording.value = false
-        try {
-            activeAudioRecord?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error stopping activeAudioRecord: ${e.message}")
+        synchronized(recordLock) {
+            try {
+                activeAudioRecord?.stop()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error stopping activeAudioRecord: ${e.message}")
+            }
         }
         recordingJob?.join()
         recordingJob = null
@@ -421,6 +456,8 @@ class PttWalkieTalkieManager(
                 _isPlaying.value = true
                 requestTransientFocus(isRecording = false)
                 var audioTrack: AudioTrack? = null
+                var previousVolume: Int? = null
+                var volumeAudioManager: AudioManager? = null
                 try {
                     val pcmData = Base64.decode(payload.audioBase64, Base64.NO_WRAP)
                     if (pcmData.isEmpty()) return@withLock
@@ -430,7 +467,7 @@ class PttWalkieTalkieManager(
                     val chirp = generateRadioChirp()
                     val fullAudio = chirp + boostedVoice
 
-                    // 2. Ensure device media volume is at least 75% for emergency transmissions
+                    // 2. Temporarily raise device media volume to at least 75%, restoring it afterwards
                     try {
                         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                         if (audioManager != null) {
@@ -438,6 +475,8 @@ class PttWalkieTalkieManager(
                             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             val minEmergencyVol = (maxVol * 0.75f).toInt()
                             if (curVol < minEmergencyVol) {
+                                volumeAudioManager = audioManager
+                                previousVolume = curVol
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, minEmergencyVol, 0)
                             }
                         }
@@ -445,11 +484,12 @@ class PttWalkieTalkieManager(
                         Log.w(TAG, "Unable to adjust stream volume: ${e.message}")
                     }
 
-                    val bufferSize = AudioTrack.getMinBufferSize(
+                    val minBufferSize = AudioTrack.getMinBufferSize(
                         SAMPLE_RATE,
                         AudioFormat.CHANNEL_OUT_MONO,
                         AUDIO_FORMAT
-                    )
+                    ).coerceAtLeast(4096)
+                    val streamBufferSize = maxOf(minBufferSize, SAMPLE_RATE) // ~0.5s at 16kHz 16-bit mono
 
                     audioTrack = AudioTrack.Builder()
                         .setAudioAttributes(
@@ -465,13 +505,30 @@ class PttWalkieTalkieManager(
                                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                                 .build()
                         )
-                        .setBufferSizeInBytes(bufferSize.coerceAtLeast(fullAudio.size))
+                        .setBufferSizeInBytes(streamBufferSize)
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build()
 
                     audioTrack.setVolume(AudioTrack.getMaxVolume())
                     audioTrack.play()
-                    audioTrack.write(fullAudio, 0, fullAudio.size)
+                    var offset = 0
+                    while (offset < fullAudio.size) {
+                        val toWrite = minOf(streamBufferSize, fullAudio.size - offset)
+                        val chunkRms = if (toWrite >= 2) {
+                            computeNormalizedRms(fullAudio.copyOfRange(offset, offset + toWrite), toWrite)
+                        } else 0f
+                        _audioLevel.value = chunkRms
+                        val written = audioTrack.write(fullAudio, offset, toWrite)
+                        if (written < 0) {
+                            Log.w(TAG, "AudioTrack write error ($written), aborting playback")
+                            break
+                        }
+                        if (written == 0) {
+                            delay(10)
+                        } else {
+                            offset += written
+                        }
+                    }
 
                     // Drain AudioTrack fully until all samples reach loudspeaker
                     val totalFrames = fullAudio.size / 2
@@ -487,12 +544,19 @@ class PttWalkieTalkieManager(
                 } catch (e: Exception) {
                     Log.w(TAG, "AudioTrack playback error: ${e.message}")
                 } finally {
+                    _audioLevel.value = 0f
                     try {
                         audioTrack?.stop()
                     } catch (_: Exception) {}
                     try {
                         audioTrack?.release()
                     } catch (_: Exception) {}
+                    val prevVol = previousVolume
+                    if (prevVol != null && volumeAudioManager != null) {
+                        try {
+                            volumeAudioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0)
+                        } catch (_: Exception) {}
+                    }
                     abandonTransientFocus(isRecording = false)
                     _isPlaying.value = false
                 }

@@ -52,11 +52,14 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -72,10 +75,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -135,11 +141,36 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var selectedMessageForActions by remember { mutableStateOf<DirectMessageEntity?>(null) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    val displayedMessages by remember(messages, isSearchActive, searchQuery) {
+        derivedStateOf {
+            if (!isSearchActive || searchQuery.isBlank()) {
+                messages
+            } else {
+                val q = searchQuery.trim()
+                messages.filter { it.text.contains(q, ignoreCase = true) }
+            }
+        }
+    }
+
+    val showScrollToLatest by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 4 && lastVisible < total - 2
+        }
+    }
 
     BackHandler {
         if (isRecording) {
             viewModel.cancelVoiceRecording()
+        } else if (isSearchActive) {
+            isSearchActive = false
+            searchQuery = ""
         } else {
             onNavigateBack()
         }
@@ -248,6 +279,22 @@ fun ChatScreen(
                             }
                         }
 
+                        // In-conversation Search Button
+                        IconButton(
+                            onClick = {
+                                isSearchActive = !isSearchActive
+                                if (!isSearchActive) searchQuery = ""
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchActive) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (isSearchActive) "Close search" else "Search messages",
+                                tint = FbTextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
                         // Direct Voice Call Button
                         IconButton(
                             onClick = { viewModel.startVoiceCall() },
@@ -260,6 +307,33 @@ fun ChatScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                    if (isSearchActive) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search messages...", color = FbTextTertiary, fontSize = 13.sp) },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = FbTextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = FbSurfaceElevated,
+                                unfocusedContainerColor = FbSurfaceElevated,
+                                focusedBorderColor = FacebookBlue,
+                                unfocusedBorderColor = FbBorder,
+                                focusedTextColor = FbTextPrimary,
+                                unfocusedTextColor = FbTextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                     HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
                 }
@@ -541,24 +615,63 @@ fun ChatScreen(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    itemsIndexed(messages, key = { _, message -> message.messageId }) { index, message ->
-                        val showDateDivider = index == 0 || !isSameDay(message.timestamp, messages[index - 1].timestamp)
-                        if (showDateDivider) {
-                            ChatDateDivider(timestamp = message.timestamp)
-                        }
-                        MessageBubble(
-                            message = message,
-                            voicePlayer = viewModel.voicePlayer,
-                            viewModel = viewModel,
-                            onLongClick = { selectedMessageForActions = message }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (displayedMessages.isEmpty() && isSearchActive) {
+                        Text(
+                            text = "No messages match \"$searchQuery\"",
+                            color = FbTextSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center)
                         )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(displayedMessages, key = { _, message -> message.messageId }) { index, message ->
+                                val showDateDivider = index == 0 || !isSameDay(message.timestamp, displayedMessages[index - 1].timestamp)
+                                if (showDateDivider) {
+                                    ChatDateDivider(timestamp = message.timestamp)
+                                }
+                                MessageBubble(
+                                    message = message,
+                                    voicePlayer = viewModel.voicePlayer,
+                                    viewModel = viewModel,
+                                    onLongClick = { selectedMessageForActions = message }
+                                )
+                            }
+                        }
+                    }
+
+                    if (showScrollToLatest && displayedMessages.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = FbSurfaceElevated,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(14.dp)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .border(0.8.dp, FbBorder, CircleShape)
+                                .clickable {
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(displayedMessages.size - 1)
+                                    }
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Scroll to latest",
+                                    tint = FacebookBlue,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -586,6 +699,35 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (msg.isOutgoing && msg.status == -1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.retryMessage(msg)
+                                        Toast.makeText(context, "Retrying message...", Toast.LENGTH_SHORT).show()
+                                        selectedMessageForActions = null
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    tint = FacebookBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Retry send",
+                                    color = FacebookBlue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
                         if (msg.text.isNotBlank()) {
                             Row(
                                 modifier = Modifier

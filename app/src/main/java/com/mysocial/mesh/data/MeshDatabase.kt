@@ -374,6 +374,9 @@ interface DirectMessageDao {
     @Query("UPDATE direct_messages SET status = :newStatus WHERE messageId = :messageId AND status < :newStatus")
     suspend fun updateMessageStatusIfHigher(messageId: String, newStatus: Int)
 
+    @Query("UPDATE direct_messages SET status = :newStatus WHERE messageId = :messageId AND conversationPeerId = :peerId AND isOutgoing = 1 AND status < :newStatus")
+    suspend fun updateOutgoingMessageStatusForPeerIfHigher(messageId: String, peerId: String, newStatus: Int)
+
     @Query("SELECT * FROM direct_messages WHERE conversationPeerId = :peerId AND isOutgoing = 0 AND isRead = 0")
     suspend fun getUnreadIncomingMessagesForPeer(peerId: String): List<DirectMessageEntity>
 
@@ -873,9 +876,16 @@ object LogProjector {
                     val payload = com.mysocial.mesh.model.DirectMessageReceiptPayload.fromJson(entry.contentJson)
                     val crypto = db.cryptoManager
                     val myAuthorId = crypto?.authorId
-                    if (myAuthorId != null && payload.originalSenderId == myAuthorId) {
-                        // Original sender receives delivery or read confirmation
-                        db.directMessageDao().updateMessageStatusIfHigher(payload.messageId, payload.status)
+                    if (myAuthorId != null &&
+                        payload.originalSenderId == myAuthorId &&
+                        entry.authorId == payload.recipientId
+                    ) {
+                        // Only accept delivery/read confirmations signed by the actual recipient of that conversation
+                        db.directMessageDao().updateOutgoingMessageStatusForPeerIfHigher(
+                            payload.messageId,
+                            entry.authorId,
+                            payload.status
+                        )
                     }
                 } catch (e: Exception) {
                     Log.w("MeshDatabase", "Failed to project direct message receipt: ${e.message}")
@@ -888,6 +898,9 @@ object LogProjector {
                     val group = db.groupDao().getGroup(payload.groupId)
                     val myAuthorId = db.cryptoManager?.authorId
                     val isOutgoing = (entry.authorId == myAuthorId)
+                    val resolvedSenderName = db.profileDao().getProfile(entry.authorId)?.displayName
+                        ?.takeIf { it.isNotBlank() }
+                        ?: payload.senderDisplayName.ifBlank { "Member" }
 
                     var decryptedSnippet: String? = null
                     if (group != null) {
@@ -911,8 +924,8 @@ object LogProjector {
                         GroupMessageEntity(
                             messageId = payload.messageId,
                             groupId = payload.groupId,
-                            senderAuthorId = payload.senderAuthorId,
-                            senderDisplayName = payload.senderDisplayName,
+                            senderAuthorId = entry.authorId,
+                            senderDisplayName = resolvedSenderName,
                             ciphertextBase64 = payload.ciphertextBase64,
                             plaintextSnippet = decryptedSnippet,
                             mediaBlobHash = payload.mediaBlobHash,
@@ -926,7 +939,7 @@ object LogProjector {
                     if (!isOutgoing && decryptedSnippet != null && group != null) {
                         db.appContext?.let { ctx ->
                             com.mysocial.mesh.utils.PeerNotificationHelper.notifyGroupMessage(
-                                ctx, group.groupName, payload.senderDisplayName, decryptedSnippet, group.groupId
+                                ctx, group.groupName, resolvedSenderName, decryptedSnippet, group.groupId
                             )
                         }
                     }

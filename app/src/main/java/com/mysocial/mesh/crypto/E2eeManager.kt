@@ -70,8 +70,12 @@ object E2eeManager {
     fun ed25519PubToX25519(edPubBytes: ByteArray): ByteArray {
         require(edPubBytes.size == 32) { "Ed25519 public key must be 32 bytes" }
         val cacheKey = Base64.getEncoder().encodeToString(edPubBytes)
-        return x25519PubCache.getOrPut(cacheKey) {
-            computeEd25519PubToX25519(edPubBytes)
+        synchronized(x25519PubCache) {
+            x25519PubCache[cacheKey]?.let { return it }
+        }
+        val computed = computeEd25519PubToX25519(edPubBytes)
+        synchronized(x25519PubCache) {
+            return x25519PubCache.getOrPut(cacheKey) { computed }
         }
     }
 

@@ -85,9 +85,20 @@ class GroupManager(
     ): GroupEntity? = withContext(Dispatchers.IO) {
         try {
             val uri = Uri.parse(inviteUri)
-            val groupId = uri.getQueryParameter("gid") ?: return@withContext null
-            val groupName = uri.getQueryParameter("name") ?: "Joined Group"
-            val keyBase64 = uri.getQueryParameter("key") ?: return@withContext null
+            val groupId = uri.getQueryParameter("gid")?.takeIf { it.isNotBlank() } ?: return@withContext null
+            val groupName = uri.getQueryParameter("name")?.takeIf { it.isNotBlank() } ?: "Joined Group"
+            val keyBase64 = uri.getQueryParameter("key")?.takeIf { it.isNotBlank() } ?: return@withContext null
+
+            val keyBytes = try {
+                Base64.decode(keyBase64, Base64.NO_WRAP)
+            } catch (e: IllegalArgumentException) {
+                Log.w("GroupManager", "Invalid Base64 sender key in group invite: ${e.message}")
+                return@withContext null
+            }
+            if (keyBytes.size != 32) {
+                Log.w("GroupManager", "Invalid sender key length in group invite: expected 32 bytes, got ${keyBytes.size}")
+                return@withContext null
+            }
 
             val existing = db.groupDao().getGroup(groupId)
             if (existing != null) {
@@ -116,7 +127,6 @@ class GroupManager(
 
             // Retroactively decrypt any existing group messages received via epidemic gossip before joining
             try {
-                val keyBytes = Base64.decode(keyBase64, Base64.NO_WRAP)
                 val entries = db.logEntryDao().getEntriesByContentType(ContentType.GROUP_MESSAGE)
                 val myAuthorId = cryptoManager.authorId
                 for (entry in entries) {
@@ -138,12 +148,15 @@ class GroupManager(
                                 Log.w("GroupManager", "Failed to retroactively decrypt message ${payload.messageId}: ${e.message}")
                             }
                             val isOutgoing = (entry.authorId == myAuthorId)
+                            val resolvedSenderName = db.profileDao().getProfile(entry.authorId)?.displayName
+                                ?.takeIf { it.isNotBlank() }
+                                ?: payload.senderDisplayName.ifBlank { "Member" }
                             db.groupDao().insertMessage(
                                 GroupMessageEntity(
                                     messageId = payload.messageId,
                                     groupId = payload.groupId,
-                                    senderAuthorId = payload.senderAuthorId,
-                                    senderDisplayName = payload.senderDisplayName,
+                                    senderAuthorId = entry.authorId,
+                                    senderDisplayName = resolvedSenderName,
                                     ciphertextBase64 = payload.ciphertextBase64,
                                     plaintextSnippet = decryptedSnippet,
                                     mediaBlobHash = payload.mediaBlobHash,
@@ -241,13 +254,41 @@ class GroupManager(
                 onContentPublished?.invoke()
                 Result.success(entity.copy(status = 1))
             } else {
-                db.groupDao().updateMessageStatus(messageId, 2) // 2 = Failed
+                db.groupDao().updateMessageStatus(messageId, -1) // -1 = Failed
                 Result.failure(result.exceptionOrNull() ?: IllegalStateException("Failed to publish group message"))
             }
         } catch (e: Exception) {
             Log.e("GroupManager", "Failed to encrypt/send group message", e)
             Result.failure(e)
         }
+    }
+
+    suspend fun deleteGroupMessage(messageId: String) = withContext(Dispatchers.IO) {
+        db.groupDao().deleteMessage(messageId)
+    }
+
+    suspend fun retryGroupMessage(messageId: String, myDisplayName: String = "Me"): Result<GroupMessageEntity> =
+        withContext(Dispatchers.IO) {
+            val existing = db.groupDao().getMessageById(messageId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Message not found: $messageId"))
+            if (!existing.isOutgoing) {
+                return@withContext Result.failure(IllegalStateException("Cannot retry an incoming message"))
+            }
+            val text = existing.plaintextSnippet ?: ""
+            db.groupDao().deleteMessage(messageId)
+            sendGroupMessage(
+                groupId = existing.groupId,
+                text = text,
+                myDisplayName = myDisplayName,
+                mediaBlobHash = existing.mediaBlobHash,
+                mediaType = existing.mediaType
+            )
+        }
+
+    suspend fun leaveAndDeleteGroup(groupId: String) = withContext(Dispatchers.IO) {
+        db.groupDao().deleteMessagesForGroup(groupId)
+        db.groupDao().deleteMembersForGroup(groupId)
+        db.groupDao().deleteGroup(groupId)
     }
 }
 

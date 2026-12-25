@@ -108,16 +108,26 @@ class IosCompanionBridge(
             scope.launch {
                 var rawSocket: BluetoothSocket? = null
                 var timeoutJob: kotlinx.coroutines.Job? = null
+                val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+                val connected = java.util.concurrent.atomic.AtomicBoolean(false)
                 try {
                     val socket = device.createInsecureL2capChannel(L2CAP_PSM)
                     rawSocket = socket
                     timeoutJob = scope.launch {
                         kotlinx.coroutines.delay(10_000L)
-                        Log.w(TAG, "iOS L2CAP channel connect to ${device.address} timed out after 10s, aborting socket")
-                        try { rawSocket?.close() } catch (_: Exception) {}
+                        if (!connected.get() && timedOut.compareAndSet(false, true)) {
+                            Log.w(TAG, "iOS L2CAP channel connect to ${device.address} timed out after 10s, aborting socket")
+                            try { rawSocket?.close() } catch (_: Exception) {}
+                        }
                     }
                     socket.connect()
+                    connected.set(true)
                     timeoutJob.cancel()
+                    if (timedOut.get()) {
+                        try { socket.close() } catch (_: Exception) {}
+                        Log.w(TAG, "iOS L2CAP channel to ${device.address} connected after timeout, closing socket")
+                        return@launch
+                    }
                     Log.i(TAG, "Connected to iOS device via L2CAP CoC: ${device.address}")
                     onConnected(socket)
                 } catch (e: Exception) {

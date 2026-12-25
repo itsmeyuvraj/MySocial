@@ -31,11 +31,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -44,14 +46,18 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mysocial.mesh.emergency.EmergencyChannels
 import com.mysocial.mesh.model.PttVoiceBurstPayload
 import com.mysocial.mesh.ui.theme.FacebookBlue
 import com.mysocial.mesh.ui.theme.FbBackground
@@ -78,6 +85,7 @@ import com.mysocial.mesh.ui.theme.FbSurface
 import com.mysocial.mesh.ui.theme.FbSurfaceElevated
 import com.mysocial.mesh.ui.theme.FbTextPrimary
 import com.mysocial.mesh.ui.theme.FbTextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun WalkieTalkieScreen(
@@ -88,12 +96,31 @@ fun WalkieTalkieScreen(
     val isPlaying by viewModel.isPlaying.collectAsState()
     val lastReceivedBurst by viewModel.lastReceivedBurst.collectAsState()
     val recordingError by viewModel.recordingError.collectAsState()
+    val audioLevel by viewModel.audioLevel.collectAsState()
+    val selectedChannel by viewModel.selectedChannel.collectAsState()
+    val channelFilter by viewModel.channelFilter.collectAsState()
     val peersCount by viewModel.discoveredPeersCount.collectAsState()
-    val bursts by viewModel.voiceBursts.collectAsState()
+    val bursts by viewModel.filteredVoiceBursts.collectAsState()
+    val allBurstsCount by viewModel.voiceBursts.collectAsState().let { state ->
+        remember { androidx.compose.runtime.derivedStateOf { state.value.size } }
+    }
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var showClearDialog by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordingSeconds = 0
+            while (true) {
+                delay(1000L)
+                recordingSeconds++
+            }
+        } else {
+            recordingSeconds = 0
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -137,12 +164,54 @@ fun WalkieTalkieScreen(
                 )
             }
 
+            // Channel Selector Chips (controls TX channel + optional list filter)
+            item {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(EmergencyChannels.CHANNELS, key = { it.tag }) { channel ->
+                        val isSelected = selectedChannel == channel.tag
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setChannel(channel.tag)
+                            },
+                            label = {
+                                Text(
+                                    text = "${channel.icon} ${channel.tag}",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FbRed.copy(alpha = 0.15f),
+                                selectedLabelColor = FbRed,
+                                containerColor = FbSurface,
+                                labelColor = FbTextSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = FbBorder,
+                                selectedBorderColor = FbRed.copy(alpha = 0.5f)
+                            )
+                        )
+                    }
+                }
+            }
+
             // Big Central PTT Microphone Button Stage
             item {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 CentralPttButtonStage(
                     isRecording = isRecording,
                     isPlaying = isPlaying,
+                    recordingSeconds = recordingSeconds,
+                    activeChannel = selectedChannel,
                     onStartPtt = {
                         val hasMic = ContextCompat.checkSelfPermission(
                             context,
@@ -164,12 +233,13 @@ fun WalkieTalkieScreen(
                 )
             }
 
-            // Live Animated Audio Spectrum Waveform
+            // Live Audio Spectrum Waveform driven by real RMS amplitude
             item {
                 Spacer(modifier = Modifier.height(12.dp))
                 AudioVisualizerBars(
                     isActive = isRecording || isPlaying,
                     isRecording = isRecording,
+                    audioLevel = audioLevel,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -206,7 +276,7 @@ fun WalkieTalkieScreen(
                         }
                     }
 
-                    if (bursts.isNotEmpty()) {
+                    if (allBurstsCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = FbRed.copy(alpha = 0.10f),
@@ -237,6 +307,30 @@ fun WalkieTalkieScreen(
                             }
                         }
                     }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Filter toggle: All channels vs selected TX channel
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = channelFilter == null,
+                        onClick = { viewModel.setChannelFilter(null) },
+                        label = { Text("All channels", fontSize = 12.sp) }
+                    )
+                    FilterChip(
+                        selected = channelFilter == selectedChannel,
+                        onClick = {
+                            viewModel.setChannelFilter(
+                                if (channelFilter == selectedChannel) null else selectedChannel
+                            )
+                        },
+                        label = { Text(selectedChannel, fontSize = 12.sp) }
+                    )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -269,7 +363,11 @@ fun WalkieTalkieScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "No voice transmissions recorded yet.\nHold the mic button above to broadcast instantly to nearby peers.",
+                                text = if (channelFilter != null) {
+                                    "No voice transmissions on $channelFilter yet.\nHold the mic button above to broadcast."
+                                } else {
+                                    "No voice transmissions recorded yet.\nHold the mic button above to broadcast instantly to nearby peers."
+                                },
                                 fontSize = 13.5.sp,
                                 color = FbTextSecondary,
                                 textAlign = TextAlign.Center,
@@ -289,6 +387,10 @@ fun WalkieTalkieScreen(
                         onReplay = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.replayBurst(burst)
+                        },
+                        onDelete = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.deleteBurst(burst.burstId)
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
@@ -496,6 +598,8 @@ private fun RadioStatusSubBanner(
 private fun CentralPttButtonStage(
     isRecording: Boolean,
     isPlaying: Boolean,
+    recordingSeconds: Int,
+    activeChannel: String,
     onStartPtt: () -> Unit,
     onStopPtt: () -> Unit
 ) {
@@ -598,20 +702,35 @@ private fun CentralPttButtonStage(
                     modifier = Modifier.size(54.dp)
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
                     text = when {
-                        isRecording -> "Release\nto Send"
+                        isRecording -> String.format(java.util.Locale.US, "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60)
                         isPlaying -> "Incoming\nAudio"
                         else -> "Hold\nto Talk"
                     },
-                    fontSize = 15.sp,
+                    fontSize = if (isRecording) 18.sp else 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isRecording || isPlaying) Color.White else FbTextPrimary,
                     textAlign = TextAlign.Center,
                     lineHeight = 18.sp
                 )
+                if (isRecording) {
+                    Text(
+                        text = "Release to send",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                } else if (!isPlaying) {
+                    Text(
+                        text = activeChannel,
+                        fontSize = 10.5.sp,
+                        color = FbTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -621,49 +740,34 @@ private fun CentralPttButtonStage(
 private fun AudioVisualizerBars(
     isActive: Boolean,
     isRecording: Boolean,
+    audioLevel: Float,
     modifier: Modifier = Modifier
 ) {
     val barColor = if (isRecording) FbRed else FacebookBlue
-    val infiniteTransition = rememberInfiniteTransition(label = "bars")
-
-    val h1 by infiniteTransition.animateFloat(
-        initialValue = 4f,
-        targetValue = if (isActive) 24f else 4f,
-        animationSpec = infiniteRepeatable(tween(220, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "h1"
-    )
-    val h2 by infiniteTransition.animateFloat(
-        initialValue = 4f,
-        targetValue = if (isActive) 34f else 4f,
-        animationSpec = infiniteRepeatable(tween(180, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "h2"
-    )
-    val h3 by infiniteTransition.animateFloat(
-        initialValue = 4f,
-        targetValue = if (isActive) 20f else 4f,
-        animationSpec = infiniteRepeatable(tween(260, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "h3"
-    )
-    val h4 by infiniteTransition.animateFloat(
-        initialValue = 4f,
-        targetValue = if (isActive) 28f else 4f,
-        animationSpec = infiniteRepeatable(tween(280, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "h4"
-    )
-
-    val barHeights = listOf(h1, h2, h3, h4, h2, h1, h3, h4)
+    val multipliers = listOf(0.45f, 0.75f, 0.95f, 0.65f, 1.0f, 0.7f, 0.85f, 0.5f)
+    val clampedLevel = audioLevel.coerceIn(0f, 1f)
 
     Row(
-        modifier = modifier,
+        modifier = modifier.height(40.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        barHeights.forEach { height ->
+        multipliers.forEach { mult ->
+            val targetHeight = if (isActive) {
+                (6f + (30f * (0.18f + clampedLevel * 0.82f) * mult)).coerceIn(4f, 36f)
+            } else {
+                4f
+            }
+            val barHeight by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = targetHeight,
+                animationSpec = tween(durationMillis = 80),
+                label = "bar_height"
+            )
             Box(
                 modifier = Modifier
                     .padding(horizontal = 2.5.dp)
                     .width(4.dp)
-                    .height(height.dp)
+                    .height(barHeight.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(if (isActive) barColor else FbBorder)
             )
@@ -676,6 +780,7 @@ private fun VoiceBurstItem(
     burst: PttVoiceBurstPayload,
     isMe: Boolean,
     onReplay: () -> Unit,
+    onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val timeAgo = DateUtils.getRelativeTimeSpanString(
@@ -751,39 +856,55 @@ private fun VoiceBurstItem(
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Text(
-                        text = "$timeAgo • Voice Burst",
-                        fontSize = 12.5.sp,
-                        color = FbTextSecondary
+                        text = "$timeAgo • ${burst.channel}",
+                        fontSize = 12.sp,
+                        color = FbTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Replay Button Pill
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onReplay() },
-                shape = RoundedCornerShape(8.dp),
-                color = FacebookBlue.copy(alpha = 0.15f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, FacebookBlue.copy(alpha = 0.3f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Replay",
-                        tint = FacebookBlue,
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete burst",
+                        tint = FbTextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Replay",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FacebookBlue
-                    )
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+                // Replay Button Pill
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onReplay() },
+                    shape = RoundedCornerShape(8.dp),
+                    color = FacebookBlue.copy(alpha = 0.15f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, FacebookBlue.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Replay",
+                            tint = FacebookBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Replay",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FacebookBlue
+                        )
+                    }
                 }
             }
         }
