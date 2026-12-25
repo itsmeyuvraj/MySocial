@@ -11,6 +11,20 @@ A decentralized, serverless **peer-to-peer (P2P) mesh social network** for Andro
 
 ---
 
+## 📱 Screenshots
+
+> UI design mockups previewing the dark Material 3 redesign across MySocial's main screens.
+
+| Feed | People (Radar) | Walkie-Talkie | Chats |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/feed.jpg" width="210" alt="Home Feed mockup" /> | <img src="docs/screenshots/people-radar.jpg" width="210" alt="People Radar mockup" /> | <img src="docs/screenshots/walkie-talkie.jpg" width="210" alt="Walkie-Talkie mockup" /> | <img src="docs/screenshots/chats.jpg" width="210" alt="Chats list mockup" /> |
+
+| 1-on-1 Chat | Profile | Sync & Diagnostics |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/chat.jpg" width="210" alt="1-on-1 Chat mockup" /> | <img src="docs/screenshots/profile.jpg" width="210" alt="Profile mockup" /> | <img src="docs/screenshots/sync-diagnostics.jpg" width="210" alt="Sync and Diagnostics mockup" /> |
+
+---
+
 ## 🌟 Key Highlights
 
 - **Serverless & Censorship-Resistant:** No central servers, DNS dependencies, or cloud relays. Every device acts as an autonomous node that stores, verifies, and propagates data.
