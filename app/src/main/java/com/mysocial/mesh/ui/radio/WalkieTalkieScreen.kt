@@ -64,7 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,12 +186,10 @@ fun WalkieTalkieScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "RECENT TRANSMISSIONS",
-                            fontSize = 13.sp,
+                            text = "Recent Transmissions",
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
-                            letterSpacing = 0.5.sp,
-                            color = FbTextSecondary
+                            color = FbTextPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
@@ -235,7 +232,6 @@ fun WalkieTalkieScreen(
                                     text = "Clear All",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.SansSerif,
                                     color = FbRed
                                 )
                             }
@@ -269,14 +265,12 @@ fun WalkieTalkieScreen(
                                 text = "Ready to Transmit",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.SansSerif,
                                 color = FbTextPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "No voice transmissions recorded yet.\nHold the mic button above to broadcast instantly to nearby peers.",
                                 fontSize = 13.5.sp,
-                                fontFamily = FontFamily.SansSerif,
                                 color = FbTextSecondary,
                                 textAlign = TextAlign.Center,
                                 lineHeight = 19.sp
@@ -381,15 +375,11 @@ private fun RadioHeader(
                     text = "Walkie-Talkie",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
                     color = FbTextPrimary
                 )
                 Text(
-                    text = "OFF-GRID PTT RADIO • 16kHz PCM",
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.5.sp,
+                    text = "Off-grid PTT radio • 16kHz PCM",
+                    fontSize = 12.sp,
                     color = FbTextSecondary
                 )
             }
@@ -403,10 +393,10 @@ private fun RadioHeader(
             else -> FbSurfaceElevated
         }
         val statusText = when {
-            isRecording -> "TRANSMITTING"
-            isPlaying -> "RECEIVING"
-            peersCount > 0 -> "$peersCount PEERS NEARBY"
-            else -> "0 PEERS NEARBY"
+            isRecording -> "Transmitting"
+            isPlaying -> "Receiving"
+            peersCount == 1 -> "1 peer nearby"
+            else -> "$peersCount peers nearby"
         }
         val statusColor = when {
             isRecording -> FbRed
@@ -434,9 +424,7 @@ private fun RadioHeader(
                 Text(
                     text = statusText,
                     fontSize = 11.5.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = statusColor
                 )
             }
@@ -488,7 +476,6 @@ private fun RadioStatusSubBanner(
             Text(
                 text = bannerText,
                 fontSize = 13.5.sp,
-                fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.SemiBold,
                 color = textColor,
                 maxLines = 1,
@@ -496,11 +483,9 @@ private fun RadioStatusSubBanner(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "HALF-DUPLEX",
+                text = "Half-duplex",
                 fontSize = 11.sp,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = FbTextSecondary
             )
         }
@@ -617,14 +602,12 @@ private fun CentralPttButtonStage(
 
                 Text(
                     text = when {
-                        isRecording -> "RELEASE\nTO SEND"
-                        isPlaying -> "INCOMING\nAUDIO"
-                        else -> "HOLD\nTO TALK"
+                        isRecording -> "Release\nto Send"
+                        isPlaying -> "Incoming\nAudio"
+                        else -> "Hold\nto Talk"
                     },
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Black,
-                    fontFamily = FontFamily.SansSerif,
-                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Bold,
                     color = if (isRecording || isPlaying) Color.White else FbTextPrimary,
                     textAlign = TextAlign.Center,
                     lineHeight = 18.sp
@@ -728,7 +711,6 @@ private fun VoiceBurstItem(
                         text = burst.senderDisplayName.take(1).uppercase(),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.SansSerif,
                         color = Color.White
                     )
                 }
@@ -744,7 +726,6 @@ private fun VoiceBurstItem(
                             text = if (isMe) "${burst.senderDisplayName} (You)" else burst.senderDisplayName,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = FbTextPrimary,
@@ -758,7 +739,6 @@ private fun VoiceBurstItem(
                             Text(
                                 text = "${burst.durationMs / 1000}.${(burst.durationMs % 1000) / 100}s",
                                 fontSize = 11.5.sp,
-                                fontFamily = FontFamily.SansSerif,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -773,7 +753,6 @@ private fun VoiceBurstItem(
                     Text(
                         text = "$timeAgo • Voice Burst",
                         fontSize = 12.5.sp,
-                        fontFamily = FontFamily.SansSerif,
                         color = FbTextSecondary
                     )
                 }
@@ -803,7 +782,6 @@ private fun VoiceBurstItem(
                         text = "Replay",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.SansSerif,
                         color = FacebookBlue
                     )
                 }
