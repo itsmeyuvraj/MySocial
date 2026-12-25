@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
@@ -34,7 +33,6 @@ import androidx.compose.ui.unit.sp
 import com.mysocial.mesh.ui.theme.FacebookBlue
 import com.mysocial.mesh.ui.theme.FbBorder
 import com.mysocial.mesh.ui.theme.FbSurface
-import com.mysocial.mesh.ui.theme.FbSurfaceElevated
 import com.mysocial.mesh.ui.theme.FbTextPrimary
 
 @Composable
@@ -52,16 +50,13 @@ fun SettingsMenuButton(
     Box(modifier = modifier) {
         IconButton(
             onClick = { expanded = true },
-            modifier = iconModifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(FbSurfaceElevated)
+            modifier = iconModifier.size(38.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "Settings",
                 tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
 
@@ -122,7 +117,7 @@ fun SettingsMenuButton(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "Offline Message Storage",
+                        text = "Storage & Backup",
                         color = FbTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
@@ -131,7 +126,7 @@ fun SettingsMenuButton(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Storage,
-                        contentDescription = "Offline Message Storage",
+                        contentDescription = "Storage & Backup",
                         tint = FacebookBlue,
                         modifier = Modifier.size(20.dp)
                     )

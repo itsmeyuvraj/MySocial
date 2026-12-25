@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -229,6 +230,45 @@ class SettingsViewModel(
             }
             appendLine("=========================================")
             appendLine("End of MySocial Diagnostics Report")
+        }
+    }
+
+    suspend fun exportEncryptedBackup(passphrase: String): Result<String> = withContext(Dispatchers.Default) {
+        val authorId = repository.cryptoManager.authorId
+        val displayName = repository.getProfile(authorId)?.displayName ?: "Neighbor"
+        val seed = repository.cryptoManager.exportPrivateSeed()
+        try {
+            com.mysocial.mesh.crypto.IdentityBackupManager.exportBackup(
+                privateSeed = seed,
+                authorId = authorId,
+                displayName = displayName,
+                passphrase = passphrase
+            )
+        } finally {
+            seed.fill(0)
+        }
+    }
+
+    suspend fun restoreEncryptedBackup(
+        context: Context,
+        backupJson: String,
+        passphrase: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val parsed = com.mysocial.mesh.crypto.IdentityBackupManager.importBackup(backupJson, passphrase)
+        if (parsed.isFailure) {
+            return@withContext Result.failure(parsed.exceptionOrNull() ?: IllegalArgumentException("Invalid backup"))
+        }
+        val restored = parsed.getOrThrow()
+        try {
+            com.mysocial.mesh.crypto.CryptoManager.restoreIdentityFromSeed(context, restored.privateSeed)
+            if (restored.displayName.isNotBlank()) {
+                repository.upsertFriendProfile(restored.authorId, restored.displayName)
+            }
+            Result.success("Identity restored (${restored.displayName.ifBlank { restored.authorId.take(12) }}). Restart the app to finish switching.")
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            restored.privateSeed.fill(0)
         }
     }
 }

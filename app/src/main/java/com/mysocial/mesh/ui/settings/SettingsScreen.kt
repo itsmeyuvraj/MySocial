@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -57,10 +58,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -74,7 +77,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1190,8 +1195,17 @@ fun MuleStorageScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val maxStrangerMediaCacheMb by viewModel.maxStrangerMediaCacheMb.collectAsState()
     val storageUsageBytes by viewModel.storageUsageBytes.collectAsState()
+
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showRestoreDialog by remember { mutableStateOf(false) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var exportedBackupJson by remember { mutableStateOf<String?>(null) }
+    var restoreJsonInput by remember { mutableStateOf("") }
+    var restorePassphrase by remember { mutableStateOf("") }
+    var backupBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshStorageUsage(context)
@@ -1206,7 +1220,7 @@ fun MuleStorageScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            SettingsTopBar(title = "Offline Message Storage", onNavigateBack = onNavigateBack)
+            SettingsTopBar(title = "Storage & Backup", onNavigateBack = onNavigateBack)
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -1302,7 +1316,250 @@ fun MuleStorageScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Identity Backup & Restore Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .border(0.5.dp, FbBorder, RoundedCornerShape(12.dp)),
+                colors = CardDefaults.cardColors(containerColor = FbSurface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(FacebookBlueLight),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = FacebookBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Identity Backup & Restore",
+                                color = FbTextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Encrypted Ed25519 key export/import",
+                                color = FbTextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Back up your cryptographic identity with a passphrase (PBKDF2 + AES-256-GCM) so you can restore it on another device.",
+                        color = FbTextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                backupPassphrase = ""
+                                exportedBackupJson = null
+                                showBackupDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FacebookBlue)
+                        ) {
+                            Text("Backup Identity", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                restoreJsonInput = ""
+                                restorePassphrase = ""
+                                showRestoreDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Restore Identity", color = FbTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showBackupDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!backupBusy) showBackupDialog = false },
+            containerColor = FbSurfaceElevated,
+            title = {
+                Text("Backup Identity", color = FbTextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Encrypt your Ed25519 identity key with a passphrase (PBKDF2 + AES-256-GCM). Keep both the backup and passphrase safe.",
+                        color = FbTextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text("Passphrase (min 6 chars)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val generated = exportedBackupJson
+                    if (generated != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = FbBackground,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = generated,
+                                color = FbTextPrimary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 4,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (exportedBackupJson == null) {
+                    TextButton(
+                        enabled = !backupBusy && backupPassphrase.length >= 6,
+                        onClick = {
+                            backupBusy = true
+                            scope.launch {
+                                val res = viewModel.exportEncryptedBackup(backupPassphrase)
+                                backupBusy = false
+                                if (res.isSuccess) {
+                                    exportedBackupJson = res.getOrNull()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        res.exceptionOrNull()?.message ?: "Backup failed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (backupBusy) "Encrypting..." else "Generate", color = FacebookBlue, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("MySocial Identity Backup", exportedBackupJson))
+                            Toast.makeText(context, "Encrypted backup copied", Toast.LENGTH_SHORT).show()
+                            showBackupDialog = false
+                        }
+                    ) {
+                        Text("Copy Backup", color = FacebookBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !backupBusy, onClick = { showBackupDialog = false }) {
+                    Text("Close", color = FbTextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!backupBusy) showRestoreDialog = false },
+            containerColor = FbSurfaceElevated,
+            title = {
+                Text("Restore Identity", color = FbTextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Paste your encrypted backup JSON and enter the passphrase used when creating it.",
+                        color = FbTextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = restoreJsonInput,
+                        onValueChange = { restoreJsonInput = it },
+                        label = { Text("Encrypted backup JSON") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = restorePassphrase,
+                        onValueChange = { restorePassphrase = it },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !backupBusy && restoreJsonInput.isNotBlank() && restorePassphrase.isNotEmpty(),
+                    onClick = {
+                        backupBusy = true
+                        scope.launch {
+                            val res = viewModel.restoreEncryptedBackup(context, restoreJsonInput, restorePassphrase)
+                            backupBusy = false
+                            if (res.isSuccess) {
+                                Toast.makeText(context, res.getOrNull() ?: "Identity restored", Toast.LENGTH_LONG).show()
+                                showRestoreDialog = false
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    res.exceptionOrNull()?.message ?: "Restore failed",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (backupBusy) "Restoring..." else "Restore", color = FacebookBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !backupBusy, onClick = { showRestoreDialog = false }) {
+                    Text("Cancel", color = FbTextSecondary)
+                }
+            }
+        )
     }
 }
 
