@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -41,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,6 +104,18 @@ fun IdentityScreen(
     val followedAuthorIds by viewModel.followedAuthorIds.collectAsState()
     val likedPostHashes by viewModel.userLikedPostHashes.collectAsState()
     val qrBitmap by viewModel.qrBitmap.collectAsState()
+    val isSaving by viewModel.isSaving.collectAsState()
+
+    var showPhotoOptionsDialog by remember { mutableStateOf(false) }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadProfilePhoto(context, uri) { success, message ->
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     var isEditingName by remember { mutableStateOf(false) }
     var tempName by remember { mutableStateOf("") }
@@ -183,23 +199,70 @@ fun IdentityScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(80.dp)
-                                    .clip(CircleShape)
-                                    .background(InstagramStoryGradient)
-                                    .padding(2.5.dp)
+                                    .size(84.dp)
+                                    .clickable(enabled = !isSaving) {
+                                        if (myProfile?.avatarBlobHash.isNullOrBlank()) {
+                                            photoPickerLauncher.launch("image/*")
+                                        } else {
+                                            showPhotoOptionsDialog = true
+                                        }
+                                    }
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
+                                        .size(80.dp)
+                                        .align(Alignment.Center)
                                         .clip(CircleShape)
-                                        .background(FbSurface)
-                                        .padding(2.dp)
+                                        .background(InstagramStoryGradient)
+                                        .padding(2.5.dp)
                                 ) {
-                                    AvatarView(
-                                        seed = authorId,
-                                        displayName = displayName,
-                                        size = 72.dp,
-                                        showOnlineBadge = true
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(FbSurface)
+                                            .padding(2.dp)
+                                    ) {
+                                        AvatarView(
+                                            seed = authorId,
+                                            displayName = displayName,
+                                            size = 72.dp,
+                                            showOnlineBadge = false,
+                                            avatarBlobHash = myProfile?.avatarBlobHash,
+                                            avatarMicroPreviewBase64 = myProfile?.avatarMicroPreviewBase64
+                                        )
+                                        if (isSaving) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(22.dp),
+                                                    color = Color.White,
+                                                    strokeWidth = 2.dp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                // Camera edit badge
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .align(Alignment.BottomEnd)
+                                        .clip(CircleShape)
+                                        .background(FacebookBlue)
+                                        .border(2.dp, FbSurface, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = "Change profile photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
                                     )
                                 }
                             }
@@ -824,6 +887,59 @@ fun IdentityScreen(
                 },
                 dismissButton = {
                     TextButton(enabled = !backupBusy, onClick = { showRestoreDialog = false }) {
+                        Text("Cancel", color = FbTextSecondary)
+                    }
+                }
+            )
+        }
+
+        if (showPhotoOptionsDialog) {
+            AlertDialog(
+                onDismissRequest = { showPhotoOptionsDialog = false },
+                containerColor = FbSurface,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Text(
+                        text = "Profile photo",
+                        color = FbTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Your photo is compressed to 256×256 WebP and synced directly to nearby devices over the mesh.",
+                            color = FbTextSecondary,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                showPhotoOptionsDialog = false
+                                photoPickerLauncher.launch("image/*")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FacebookBlue)
+                        ) {
+                            Text("Choose new photo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = {
+                                showPhotoOptionsDialog = false
+                                viewModel.removeProfilePhoto { _, message ->
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Remove photo", color = Color(0xFFFA383E), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showPhotoOptionsDialog = false }) {
                         Text("Cancel", color = FbTextSecondary)
                     }
                 }

@@ -1,8 +1,10 @@
 package com.mysocial.mesh.data
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import com.mysocial.mesh.crypto.CryptoManager
+import com.mysocial.mesh.ui.components.AvatarCache
 import com.mysocial.mesh.model.BlockedAuthorEntity
 import com.mysocial.mesh.model.ContentType
 import com.mysocial.mesh.model.ConversationSummary
@@ -61,6 +63,29 @@ class MeshRepository(
 
     init {
         db.cryptoManager = cryptoManager
+        db.appContext?.let { ctx ->
+            AvatarCache.setBlobsDir(MediaProcessor.getBlobsDirectory(ctx))
+        }
+        repoScope.launch(Dispatchers.IO) {
+            try {
+                db.profileDao().observeAllProfiles().collect { profiles ->
+                    AvatarCache.updateProfiles(profiles)
+                }
+            } catch (e: Exception) {
+                Log.w("MeshRepository", "Failed to observe profiles for AvatarCache: ${e.message}")
+            }
+        }
+        repoScope.launch(Dispatchers.IO) {
+            try {
+                syncEngine.syncEvents.collect { event ->
+                    if (event is SyncEvent.BlobCompleted) {
+                        AvatarCache.onBlobAvailable(event.blobHash)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MeshRepository", "Failed to observe syncEvents for AvatarCache: ${e.message}")
+            }
+        }
         db.onBlobDiscovered = { blobHash ->
             repoScope.launch {
                 syncEngine.prioritizeBlob(blobHash)
@@ -633,19 +658,149 @@ class MeshRepository(
 
     /**
      * Updates local profile (displayName, bio, avatarSeed) and publishes PROFILE LogEntry.
+     * Existing avatar fields are preserved unless [updateAvatar] is true.
      */
-    suspend fun updateProfile(displayName: String, bio: String, avatarSeed: String): Result<LogEntry> {
+    suspend fun updateProfile(
+        displayName: String,
+        bio: String,
+        avatarSeed: String,
+        avatarBlobHash: String? = null,
+        avatarMimeType: String? = null,
+        avatarTotalBytes: Long? = null,
+        avatarChunkCount: Int? = null,
+        avatarMicroPreviewBase64: String? = null,
+        updateAvatar: Boolean = false
+    ): Result<LogEntry> {
         val cleanName = displayName.trim()
+        val resolvedAvatarHash: String?
+        val resolvedMimeType: String?
+        val resolvedTotalBytes: Long?
+        val resolvedChunkCount: Int?
+        val resolvedMicroPreview: String?
+
+        if (updateAvatar) {
+            resolvedAvatarHash = avatarBlobHash
+            resolvedMimeType = avatarMimeType
+            resolvedTotalBytes = avatarTotalBytes
+            resolvedChunkCount = avatarChunkCount
+            resolvedMicroPreview = avatarMicroPreviewBase64
+        } else {
+            val existing = db.profileDao().getProfile(cryptoManager.authorId)
+            val existingHash = existing?.avatarBlobHash
+            if (!existingHash.isNullOrBlank()) {
+                val manifest = db.blobDao().getManifest(existingHash)
+                val latestPayload = if (manifest == null) {
+                    db.logEntryDao().getLatestProfileEntryForAuthor(cryptoManager.authorId)?.let { entry ->
+                        try { ProfilePayload.fromJson(entry.contentJson) } catch (_: Exception) { null }
+                    }
+                } else null
+                resolvedAvatarHash = existingHash
+                resolvedMimeType = manifest?.mimeType ?: latestPayload?.avatarMimeType ?: "image/webp"
+                resolvedTotalBytes = manifest?.totalBytes ?: latestPayload?.avatarTotalBytes
+                resolvedChunkCount = manifest?.chunkCount ?: latestPayload?.avatarChunkCount
+                resolvedMicroPreview = existing.avatarMicroPreviewBase64 ?: latestPayload?.avatarMicroPreviewBase64
+            } else if (existing == null) {
+                val latestPayload = db.logEntryDao().getLatestProfileEntryForAuthor(cryptoManager.authorId)?.let { entry ->
+                    try { ProfilePayload.fromJson(entry.contentJson) } catch (_: Exception) { null }
+                }
+                resolvedAvatarHash = latestPayload?.avatarBlobHash
+                resolvedMimeType = latestPayload?.avatarMimeType
+                resolvedTotalBytes = latestPayload?.avatarTotalBytes
+                resolvedChunkCount = latestPayload?.avatarChunkCount
+                resolvedMicroPreview = latestPayload?.avatarMicroPreviewBase64
+            } else {
+                resolvedAvatarHash = null
+                resolvedMimeType = null
+                resolvedTotalBytes = null
+                resolvedChunkCount = null
+                resolvedMicroPreview = null
+            }
+        }
+
         val payload = ProfilePayload(
             displayName = cleanName,
             bio = bio.trim(),
-            avatarSeed = avatarSeed
+            avatarSeed = avatarSeed,
+            avatarBlobHash = resolvedAvatarHash,
+            avatarMimeType = resolvedMimeType,
+            avatarTotalBytes = resolvedTotalBytes,
+            avatarChunkCount = resolvedChunkCount,
+            avatarMicroPreviewBase64 = resolvedMicroPreview
         ).toJson()
         syncEngine.myDisplayName = cleanName
         return syncEngine.createAndPublishLocalEntry(ContentType.PROFILE, payload).also {
             if (it.isSuccess) {
-                logActivity("Updated profile name to \"$displayName\"")
+                if (!updateAvatar) {
+                    logActivity("Updated profile name to \"$displayName\"")
+                }
                 onContentPublished?.invoke()
+            }
+        }
+    }
+
+    /**
+     * Compresses and saves a local image Uri as a 256x256 WebP avatar blob + 32x32 micro-preview,
+     * registers it for gossip chunk sync, and publishes an updated signed PROFILE entry.
+     */
+    suspend fun uploadProfilePhoto(context: Context, imageUri: Uri): Result<LogEntry> {
+        return try {
+            val processed = MediaProcessor.processAvatarUri(context, imageUri)
+            registerCompletedBlob(processed)
+            AvatarCache.setBlobsDir(MediaProcessor.getBlobsDirectory(context))
+            AvatarCache.onBlobAvailable(processed.blobHash)
+
+            val existing = db.profileDao().getProfile(cryptoManager.authorId)
+            val currentName = existing?.displayName?.takeIf { it.isNotBlank() }
+                ?: syncEngine.myDisplayName.takeIf { it.isNotBlank() }
+                ?: "Neighbor"
+            val currentBio = existing?.bio ?: ""
+            val currentSeed = existing?.avatarSeed?.takeIf { it.isNotBlank() } ?: cryptoManager.authorId
+
+            updateProfile(
+                displayName = currentName,
+                bio = currentBio,
+                avatarSeed = currentSeed,
+                avatarBlobHash = processed.blobHash,
+                avatarMimeType = processed.mimeType,
+                avatarTotalBytes = processed.totalBytes,
+                avatarChunkCount = processed.chunkCount,
+                avatarMicroPreviewBase64 = processed.microPreviewBase64,
+                updateAvatar = true
+            ).also {
+                if (it.isSuccess) {
+                    logActivity("Updated profile photo")
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Removes the local user's profile photo and publishes an updated signed PROFILE entry
+     * so nearby devices revert to the initials avatar.
+     */
+    suspend fun removeProfilePhoto(): Result<LogEntry> {
+        val existing = db.profileDao().getProfile(cryptoManager.authorId)
+        val currentName = existing?.displayName?.takeIf { it.isNotBlank() }
+            ?: syncEngine.myDisplayName.takeIf { it.isNotBlank() }
+            ?: "Neighbor"
+        val currentBio = existing?.bio ?: ""
+        val currentSeed = existing?.avatarSeed?.takeIf { it.isNotBlank() } ?: cryptoManager.authorId
+
+        return updateProfile(
+            displayName = currentName,
+            bio = currentBio,
+            avatarSeed = currentSeed,
+            avatarBlobHash = null,
+            avatarMimeType = null,
+            avatarTotalBytes = null,
+            avatarChunkCount = null,
+            avatarMicroPreviewBase64 = null,
+            updateAvatar = true
+        ).also {
+            if (it.isSuccess) {
+                logActivity("Removed profile photo")
             }
         }
     }
@@ -695,7 +850,9 @@ class MeshRepository(
                 bio = existing?.bio ?: "",
                 avatarSeed = existing?.avatarSeed ?: authorId,
                 updatedAtSeq = existing?.updatedAtSeq ?: 0L,
-                isVerifiedInPerson = existing?.isVerifiedInPerson ?: isVerifiedInPerson(authorId)
+                isVerifiedInPerson = existing?.isVerifiedInPerson ?: isVerifiedInPerson(authorId),
+                avatarBlobHash = existing?.avatarBlobHash,
+                avatarMicroPreviewBase64 = existing?.avatarMicroPreviewBase64
             )
         )
     }
@@ -723,7 +880,9 @@ class MeshRepository(
                     bio = profile?.bio ?: "",
                     avatarSeed = profile?.avatarSeed ?: authorId,
                     updatedAtSeq = profile?.updatedAtSeq ?: 0L,
-                    isVerifiedInPerson = profile?.isVerifiedInPerson ?: isVerifiedInPerson(authorId)
+                    isVerifiedInPerson = profile?.isVerifiedInPerson ?: isVerifiedInPerson(authorId),
+                    avatarBlobHash = profile?.avatarBlobHash,
+                    avatarMicroPreviewBase64 = profile?.avatarMicroPreviewBase64
                 )
             }
         }

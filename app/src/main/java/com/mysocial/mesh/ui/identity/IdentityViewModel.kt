@@ -124,6 +124,38 @@ class IdentityViewModel(
         }
     }
 
+    fun uploadProfilePhoto(
+        context: Context,
+        imageUri: android.net.Uri,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.uploadProfilePhoto(context, imageUri)
+            _isSaving.value = false
+            if (result.isSuccess) {
+                onComplete(true, "Profile photo updated and synced")
+            } else {
+                onComplete(false, result.exceptionOrNull()?.message ?: "Failed to update profile photo")
+            }
+        }
+    }
+
+    fun removeProfilePhoto(
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.removeProfilePhoto()
+            _isSaving.value = false
+            if (result.isSuccess) {
+                onComplete(true, "Profile photo removed")
+            } else {
+                onComplete(false, result.exceptionOrNull()?.message ?: "Failed to remove profile photo")
+            }
+        }
+    }
+
     fun processScannedQr(scannedText: String, onResult: (success: Boolean, message: String) -> Unit): kotlinx.coroutines.Job {
         return viewModelScope.launch {
             val trimmedScan = scannedText.trim()

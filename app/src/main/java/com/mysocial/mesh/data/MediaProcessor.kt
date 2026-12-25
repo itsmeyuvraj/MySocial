@@ -124,6 +124,76 @@ object MediaProcessor {
         }
     }
 
+    const val AVATAR_SIZE = 256
+    const val AVATAR_THUMB_SIZE = 32
+
+    /**
+     * Processes a profile photo from an Android content Uri into a compact square 256x256 WebP blob
+     * plus a tiny 32x32 Base64 micro-preview for instant mesh display before chunked blob sync completes.
+     */
+    suspend fun processAvatarUri(context: Context, uri: Uri): ProcessedMedia = withContext(Dispatchers.IO) {
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("Cannot open input stream for avatar Uri: $uri")
+        val rawBytes = inputStream.use { it.readBytes() }
+        processAvatarBytes(context, rawBytes)
+    }
+
+    suspend fun processAvatarBytes(context: Context, rawBytes: ByteArray): ProcessedMedia = withContext(Dispatchers.IO) {
+        val originalBitmap = decodeWithOrientation(rawBytes)
+            ?: throw IllegalArgumentException("Failed to decode avatar image")
+
+        var squareBitmap: Bitmap? = null
+        var scaledAvatar: Bitmap? = null
+        var thumbBitmap: Bitmap? = null
+        try {
+            val side = minOf(originalBitmap.width, originalBitmap.height)
+            val cropX = (originalBitmap.width - side) / 2
+            val cropY = (originalBitmap.height - side) / 2
+            squareBitmap = if (originalBitmap.width != originalBitmap.height) {
+                Bitmap.createBitmap(originalBitmap, cropX, cropY, side, side)
+            } else {
+                originalBitmap
+            }
+
+            thumbBitmap = Bitmap.createScaledBitmap(squareBitmap, AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE, true)
+            val thumbBos = ByteArrayOutputStream()
+            compressToWebp(thumbBitmap, quality = 40, outputStream = thumbBos)
+            val microPreviewBase64 = Base64.encodeToString(thumbBos.toByteArray(), Base64.NO_WRAP)
+
+            scaledAvatar = if (squareBitmap.width != AVATAR_SIZE || squareBitmap.height != AVATAR_SIZE) {
+                Bitmap.createScaledBitmap(squareBitmap, AVATAR_SIZE, AVATAR_SIZE, true)
+            } else {
+                squareBitmap
+            }
+
+            val fullBos = ByteArrayOutputStream()
+            compressToWebp(scaledAvatar, quality = 78, outputStream = fullBos)
+            val compressedBytes = fullBos.toByteArray()
+
+            val blobHash = CryptoManager.sha256Hex(compressedBytes)
+            val blobsDir = getBlobsDirectory(context)
+            val blobFile = File(blobsDir, "$blobHash.blob")
+            blobFile.writeBytes(compressedBytes)
+
+            val totalBytes = compressedBytes.size.toLong()
+            val chunkCount = if (totalBytes == 0L) 0 else ((totalBytes + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
+
+            ProcessedMedia(
+                blobHash = blobHash,
+                totalBytes = totalBytes,
+                chunkCount = chunkCount,
+                mimeType = "image/webp",
+                microPreviewBase64 = microPreviewBase64,
+                localFile = blobFile
+            )
+        } finally {
+            if (thumbBitmap != null && thumbBitmap != squareBitmap && thumbBitmap != originalBitmap) thumbBitmap.recycle()
+            if (scaledAvatar != null && scaledAvatar != squareBitmap && scaledAvatar != originalBitmap) scaledAvatar.recycle()
+            if (squareBitmap != null && squareBitmap != originalBitmap) squareBitmap.recycle()
+            originalBitmap.recycle()
+        }
+    }
+
     /**
      * Compresses bitmap to WebP using WEBP_LOSSY on API 30+ or WEBP on older APIs.
      */

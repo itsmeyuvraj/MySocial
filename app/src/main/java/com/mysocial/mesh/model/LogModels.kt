@@ -130,7 +130,12 @@ data class ReactionPayload(
 data class ProfilePayload(
     val displayName: String,
     val bio: String,
-    val avatarSeed: String
+    val avatarSeed: String,
+    val avatarBlobHash: String? = null,
+    val avatarMimeType: String? = null,
+    val avatarTotalBytes: Long? = null,
+    val avatarChunkCount: Int? = null,
+    val avatarMicroPreviewBase64: String? = null
 ) {
     fun toJson(): String = CanonicalJson.encodeToString(this)
 
@@ -307,7 +312,9 @@ data class ProfileViewEntity(
     val bio: String,
     val avatarSeed: String,
     val updatedAtSeq: Long,
-    val isVerifiedInPerson: Boolean = false
+    val isVerifiedInPerson: Boolean = false,
+    val avatarBlobHash: String? = null,
+    val avatarMicroPreviewBase64: String? = null
 )
 
 /**

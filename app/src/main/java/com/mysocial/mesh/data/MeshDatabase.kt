@@ -129,6 +129,9 @@ interface ProfileDao {
 
     @Query("UPDATE profiles_view SET isVerifiedInPerson = :verified WHERE authorId = :authorId")
     suspend fun setVerifiedInPerson(authorId: String, verified: Boolean)
+
+    @Query("SELECT COUNT(*) FROM profiles_view WHERE avatarBlobHash = :blobHash")
+    suspend fun isAvatarBlob(blobHash: String): Int
 }
 
 @Dao
@@ -636,6 +639,7 @@ object LogProjector {
                 val payload = ProfilePayload.fromJson(entry.contentJson)
                 val current = db.profileDao().getProfile(entry.authorId)
                 if (current == null || entry.sequence >= current.updatedAtSeq || current.displayName == "User" || current.displayName == "MeshPeer") {
+                    val validAvatarHash = payload.avatarBlobHash?.takeIf { MediaProcessor.isValidBlobHash(it) }
                     db.profileDao().upsert(
                         ProfileViewEntity(
                             authorId = entry.authorId,
@@ -643,11 +647,35 @@ object LogProjector {
                             bio = payload.bio,
                             avatarSeed = payload.avatarSeed,
                             updatedAtSeq = entry.sequence,
-                            isVerifiedInPerson = current?.isVerifiedInPerson ?: false
+                            isVerifiedInPerson = current?.isVerifiedInPerson ?: false,
+                            avatarBlobHash = validAvatarHash,
+                            avatarMicroPreviewBase64 = if (validAvatarHash != null) payload.avatarMicroPreviewBase64 else null
                         )
                     )
                     if (payload.displayName.isNotBlank()) {
                         db.storyDao().updateAuthorDisplayName(entry.authorId, payload.displayName)
+                    }
+                    if (validAvatarHash != null) {
+                        val totalBytes = payload.avatarTotalBytes ?: 0L
+                        val chunkCount = payload.avatarChunkCount ?: 0
+                        if (totalBytes > 0L && chunkCount > 0) {
+                            val existingManifest = db.blobDao().getManifest(validAvatarHash)
+                            if (existingManifest == null) {
+                                db.blobDao().upsertManifest(
+                                    BlobManifestEntity(
+                                        blobHash = validAvatarHash,
+                                        totalBytes = totalBytes,
+                                        chunkCount = chunkCount,
+                                        mimeType = payload.avatarMimeType ?: "image/webp",
+                                        isComplete = false,
+                                        localFilePath = null
+                                    )
+                                )
+                            }
+                            if (existingManifest?.isComplete != true) {
+                                db.onBlobDiscovered?.invoke(validAvatarHash)
+                            }
+                        }
                     }
                 }
             }
@@ -1061,7 +1089,7 @@ data class BatchResult(val acceptedCount: Int, val errors: List<String>)
         GroupMessageEntity::class,
         StoryEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -1322,6 +1350,13 @@ abstract class MeshDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `profiles_view` ADD COLUMN `avatarBlobHash` TEXT")
+                db.execSQL("ALTER TABLE `profiles_view` ADD COLUMN `avatarMicroPreviewBase64` TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MeshDatabase? = null
 
@@ -1338,7 +1373,7 @@ abstract class MeshDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .fallbackToDestructiveMigration()
                 .build()
                 .also { it.appContext = context.applicationContext }
