@@ -273,4 +273,62 @@ class Phase2GroupAndEmergencyTest {
 
         dbBob.close()
     }
+
+    @Test
+    fun testJoinGroupFromInviteRejectsMalformedOrShortKeyWithoutPoisoningDb() = runBlocking {
+        val validGroup = groupManager.createGroup(name = "Safe Group")
+        val dbBob = MeshDatabase.buildInMemory(context)
+        val cryptoBob = CryptoManager.createInMemory(seed = ByteArray(32) { 77 })
+        dbBob.cryptoManager = cryptoBob
+        val engineBob = GossipSyncEngine(dbBob, cryptoBob, "Bob", context = context)
+        val groupManagerBob = GroupManager(dbBob, cryptoBob, engineBob)
+
+        val badBase64Uri = "mysocial://group_invite?gid=${validGroup.groupId}&name=Bad&key=%%%NOT_BASE64%%%"
+        assertEquals(null, groupManagerBob.joinGroupFromInvite(badBase64Uri, "Bob"))
+
+        val shortKeyUri = "mysocial://group_invite?gid=${validGroup.groupId}&name=Bad&key=AAAA"
+        assertEquals(null, groupManagerBob.joinGroupFromInvite(shortKeyUri, "Bob"))
+
+        val validUri = groupManager.generateInviteUri(validGroup)
+        val joined = groupManagerBob.joinGroupFromInvite(validUri, "Bob")
+        assertNotNull("Valid invite must succeed after rejected malformed invites", joined)
+        assertEquals(validGroup.senderKeyBase64, joined!!.senderKeyBase64)
+
+        dbBob.close()
+    }
+
+    @Test
+    fun testGroupMessageUsesSignedEntryAuthorIdAgainstSpoofing() = runBlocking {
+        val group = groupManager.createGroup(name = "Ops")
+        val cryptoEve = CryptoManager.createInMemory(seed = ByteArray(32) { 66 })
+        val forgedPayload = com.mysocial.mesh.model.GroupMessagePayload(
+            messageId = "forged-msg-1",
+            groupId = group.groupId,
+            senderAuthorId = cryptoA.authorId,
+            senderDisplayName = "Alice",
+            ciphertextBase64 = "AAAA",
+            ivBase64 = "AAAAAAAAAAAAAAAA",
+            timestamp = System.currentTimeMillis()
+        ).toJson()
+
+        val now = System.currentTimeMillis()
+        val sig = cryptoEve.signEntry(1L, null, now, ContentType.GROUP_MESSAGE.name, forgedPayload)
+        val hash = CryptoManager.computeEntryHash(
+            cryptoEve.authorId, 1L, null, now, ContentType.GROUP_MESSAGE.name, forgedPayload, sig
+        )
+        val entry = com.mysocial.mesh.model.LogEntry(
+            authorId = cryptoEve.authorId,
+            sequence = 1L,
+            previousHash = null,
+            timestamp = now,
+            contentType = ContentType.GROUP_MESSAGE,
+            contentJson = forgedPayload,
+            signature = sig,
+            entryHash = hash
+        )
+        db.insertAndProject(entry)
+
+        val stored = db.groupDao().getMessagesForGroup(group.groupId).first { it.messageId == "forged-msg-1" }
+        assertEquals("Group message must attribute sender to signed entry.authorId", cryptoEve.authorId, stored.senderAuthorId)
+    }
 }

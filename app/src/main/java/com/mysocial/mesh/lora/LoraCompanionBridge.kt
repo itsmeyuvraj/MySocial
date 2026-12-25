@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,10 +91,15 @@ class LoraCompanionBridge private constructor(private val context: Context) {
 
             val device: BluetoothDevice = adapter.getRemoteDevice(deviceAddress)
             val sppSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            socket = sppSocket
             adapter.cancelDiscovery()
             sppSocket.connect()
 
-            socket = sppSocket
+            if (_connectionState.value != LoraConnectionState.CONNECTING) {
+                try { sppSocket.close() } catch (_: Exception) {}
+                return@withContext Result.failure(IllegalStateException("LoRa connection cancelled"))
+            }
+
             inputStream = sppSocket.inputStream
             outputStream = sppSocket.outputStream
 
@@ -172,7 +178,7 @@ class LoraCompanionBridge private constructor(private val context: Context) {
             )
             val raw = packet.encode()
             sendRawFrame(raw)
-            _relayedPacketsCount.value += 1
+            _relayedPacketsCount.update { it + 1 }
             Log.i(tag, "Broadcast SOS alert over LoRa Sub-GHz (${raw.size} bytes)")
             true
         } catch (e: Exception) {
@@ -208,7 +214,7 @@ class LoraCompanionBridge private constructor(private val context: Context) {
             )
             val raw = packet.encode()
             sendRawFrame(raw)
-            _relayedPacketsCount.value += 1
+            _relayedPacketsCount.update { it + 1 }
             Log.i(tag, "Broadcast short post over LoRa (${raw.size} bytes)")
             true
         } catch (e: Exception) {
@@ -223,7 +229,7 @@ class LoraCompanionBridge private constructor(private val context: Context) {
      */
     fun ingestRawFrame(rawBytes: ByteArray, snr: Float = 9.5f, rssi: Int = -70): Boolean {
         val packet = LoraPacket.decode(rawBytes, snr = snr, rssi = rssi) ?: return false
-        _relayedPacketsCount.value += 1
+        _relayedPacketsCount.update { it + 1 }
         _bridgeInfo.value = _bridgeInfo.value.copy(snr = snr, rssi = rssi)
         onPacketReceived?.invoke(packet)
         return true
@@ -243,6 +249,7 @@ class LoraCompanionBridge private constructor(private val context: Context) {
         readerJob = scope.launch {
             val inStream = inputStream ?: return@launch
             val buffer = ByteArray(512)
+            var pending = ByteArray(0)
             while (isActive && _connectionState.value == LoraConnectionState.CONNECTED) {
                 try {
                     val bytesRead = inStream.read(buffer)
@@ -252,11 +259,13 @@ class LoraCompanionBridge private constructor(private val context: Context) {
                         break
                     }
                     if (bytesRead > 0) {
-                        val frame = ByteArray(bytesRead)
-                        System.arraycopy(buffer, 0, frame, 0, bytesRead)
-                        val packet = LoraPacket.decode(frame)
-                        if (packet != null) {
-                            _relayedPacketsCount.value += 1
+                        val combined = ByteArray(pending.size + bytesRead)
+                        System.arraycopy(pending, 0, combined, 0, pending.size)
+                        System.arraycopy(buffer, 0, combined, pending.size, bytesRead)
+                        val (packets, remainder) = extractFrames(combined)
+                        pending = remainder
+                        for (packet in packets) {
+                            _relayedPacketsCount.update { it + 1 }
                             onPacketReceived?.invoke(packet)
                         }
                     }
@@ -273,6 +282,54 @@ class LoraCompanionBridge private constructor(private val context: Context) {
 
     companion object {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+        /**
+         * Extracts all complete, CRC-valid [LoraPacket] frames from an arbitrary byte stream,
+         * discarding leading noise bytes and returning any incomplete trailing bytes for the next read.
+         */
+        internal fun extractFrames(data: ByteArray): Pair<List<LoraPacket>, ByteArray> {
+            val packets = mutableListOf<LoraPacket>()
+            var i = 0
+            while (i < data.size) {
+                if (data[i] != LoraPacket.MAGIC_0) {
+                    i++
+                    continue
+                }
+                if (i + 1 >= data.size) {
+                    break
+                }
+                if (data[i + 1] != LoraPacket.MAGIC_1) {
+                    i++
+                    continue
+                }
+                if (i + LoraPacket.HEADER_SIZE > data.size) {
+                    break
+                }
+                if (data[i + 2] != LoraPacket.VERSION) {
+                    i++
+                    continue
+                }
+                val payloadLen = data[i + 5].toInt() and 0xFF
+                if (payloadLen > LoraPacket.MAX_PAYLOAD_SIZE) {
+                    i++
+                    continue
+                }
+                val frameLen = LoraPacket.HEADER_SIZE + payloadLen + LoraPacket.CRC_SIZE
+                if (i + frameLen > data.size) {
+                    break
+                }
+                val slice = data.copyOfRange(i, i + frameLen)
+                val packet = LoraPacket.decode(slice)
+                if (packet != null) {
+                    packets.add(packet)
+                    i += frameLen
+                } else {
+                    i++
+                }
+            }
+            val remainder = if (i < data.size) data.copyOfRange(i, data.size) else ByteArray(0)
+            return Pair(packets, remainder)
+        }
 
         @Volatile
         private var INSTANCE: LoraCompanionBridge? = null

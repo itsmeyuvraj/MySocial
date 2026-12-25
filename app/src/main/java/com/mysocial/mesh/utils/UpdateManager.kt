@@ -46,9 +46,9 @@ class UpdateManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            pInfo.versionName ?: "1.0.15"
+            pInfo.versionName ?: "1.0.0"
         } catch (_: Exception) {
-            "1.0.15"
+            "1.0.0"
         }
 
     val currentVersionCode: Long
@@ -66,7 +66,7 @@ class UpdateManager(private val context: Context) {
                 pInfo.versionCode.toLong()
             }
         } catch (_: Exception) {
-            15L
+            0L
         }
 
     suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
@@ -80,51 +80,49 @@ class UpdateManager(private val context: Context) {
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "MySocial-Android")
                 .build()
-            val ghResp = client.newCall(ghReq).execute()
-            if (ghResp.isSuccessful) {
-                val jsonStr = ghResp.body?.string()
-                ghResp.close()
-                if (!jsonStr.isNullOrBlank()) {
-                    val root = JSONObject(jsonStr)
-                    val tagName = root.optString("tag_name", "")
-                    val body = root.optString("body", "")
+            client.newCall(ghReq).execute().use { ghResp ->
+                if (ghResp.isSuccessful) {
+                    val jsonStr = ghResp.body?.string()
+                    if (!jsonStr.isNullOrBlank()) {
+                        val root = JSONObject(jsonStr)
+                        val tagName = root.optString("tag_name", "")
+                        val body = root.optString("body", "")
 
-                    if (body.isNotBlank() && latestFoundReleaseNotes.isBlank()) {
-                        latestFoundReleaseNotes = body
-                        if (tagName.isNotBlank()) latestFoundVersionName = tagName
-                    }
+                        if (body.isNotBlank() && latestFoundReleaseNotes.isBlank()) {
+                            latestFoundReleaseNotes = body
+                            if (tagName.isNotBlank()) latestFoundVersionName = tagName
+                        }
 
-                    var apkDownloadUrl = ""
-                    val assets = root.optJSONArray("assets")
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val asset = assets.optJSONObject(i) ?: continue
-                            val name = asset.optString("name", "")
-                            val download = asset.optString("browser_download_url", "")
-                            if (name.endsWith(".apk", ignoreCase = true)) {
-                                apkDownloadUrl = download
-                                break
+                        var apkDownloadUrl = ""
+                        val assets = root.optJSONArray("assets")
+                        if (assets != null) {
+                            for (i in 0 until assets.length()) {
+                                val asset = assets.optJSONObject(i) ?: continue
+                                val name = asset.optString("name", "")
+                                val download = asset.optString("browser_download_url", "")
+                                if (name.endsWith(".apk", ignoreCase = true)) {
+                                    apkDownloadUrl = download
+                                    break
+                                }
                             }
                         }
-                    }
 
-                    if (apkDownloadUrl.isBlank() && tagName.isNotBlank()) {
-                        apkDownloadUrl = "https://github.com/$GITHUB_REPO/releases/download/$tagName/MySocial.apk"
-                    }
+                        if (apkDownloadUrl.isBlank() && tagName.isNotBlank()) {
+                            apkDownloadUrl = "https://github.com/$GITHUB_REPO/releases/download/$tagName/MySocial.apk"
+                        }
 
-                    if (tagName.isNotBlank() && isNewerVersion(tagName, currentVersionName)) {
-                        Log.d(TAG, "Update found via GitHub Releases: $tagName")
-                        return@withContext AppUpdateInfo(
-                            isUpdateAvailable = true,
-                            latestVersionName = tagName,
-                            latestVersionCode = currentVersionCode + 1,
-                            releaseNotes = body.ifBlank { "Bug fixes and performance improvements" },
-                            downloadUrl = apkDownloadUrl
-                        )
+                        if (tagName.isNotBlank() && isNewerVersion(tagName, currentVersionName)) {
+                            Log.d(TAG, "Update found via GitHub Releases: $tagName")
+                            return@withContext AppUpdateInfo(
+                                isUpdateAvailable = true,
+                                latestVersionName = tagName,
+                                latestVersionCode = 0L,
+                                releaseNotes = body.ifBlank { "Bug fixes and performance improvements" },
+                                downloadUrl = apkDownloadUrl
+                            )
+                        }
                     }
                 }
-            } else {
-                ghResp.close()
             }
         } catch (e: Exception) {
             Log.d(TAG, "GitHub update check skipped: ${e.localizedMessage}")
@@ -237,14 +235,19 @@ class UpdateManager(private val context: Context) {
         }
     }
 
-    private fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
+    internal fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
         val cleanRemote = remoteVersion.trimStart('v', 'V').trim()
         val cleanCurrent = currentVersion.trimStart('v', 'V').trim()
 
-        val remoteParts = cleanRemote.split(".").mapNotNull { part ->
+        val remoteCore = cleanRemote.substringBefore('-').substringBefore('+')
+        val currentCore = cleanCurrent.substringBefore('-').substringBefore('+')
+        val remoteIsPrerelease = cleanRemote.contains('-')
+        val currentIsPrerelease = cleanCurrent.contains('-')
+
+        val remoteParts = remoteCore.split(".").mapNotNull { part ->
             part.takeWhile { it.isDigit() }.toIntOrNull()
         }
-        val currentParts = cleanCurrent.split(".").mapNotNull { part ->
+        val currentParts = currentCore.split(".").mapNotNull { part ->
             part.takeWhile { it.isDigit() }.toIntOrNull()
         }
 
@@ -255,6 +258,7 @@ class UpdateManager(private val context: Context) {
             if (r > c) return true
             if (r < c) return false
         }
+        if (currentIsPrerelease && !remoteIsPrerelease) return true
         return false
     }
 }
