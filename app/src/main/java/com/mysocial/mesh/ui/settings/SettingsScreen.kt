@@ -515,18 +515,33 @@ fun AppearanceScreen(
 fun MeshSyncScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onForceSync: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val dbStats by viewModel.dbStats.collectAsState()
     val syncIntervalSeconds by viewModel.syncIntervalSeconds.collectAsState()
     val blockedAuthors by viewModel.blockedAuthors.collectAsState()
     val isNearbyPeerNotificationsEnabled by viewModel.isNearbyPeerNotificationsEnabled.collectAsState()
+    val discoveredPeers by viewModel.discoveredPeers.collectAsState()
+    val lastManualSyncMs by viewModel.lastManualSyncMs.collectAsState()
 
     val loraBridge = remember { com.mysocial.mesh.lora.LoraCompanionBridge.getInstance(context) }
     val loraState by loraBridge.connectionState.collectAsState()
     val loraInfo by loraBridge.bridgeInfo.collectAsState()
     val loraPackets by loraBridge.relayedPacketsCount.collectAsState()
+
+    val bleCount = discoveredPeers.count { it.transportType == com.mysocial.mesh.protocol.TransportType.BLE }
+    val wifiCount = discoveredPeers.count { it.transportType == com.mysocial.mesh.protocol.TransportType.MDNS_WIFI }
+    val awareCount = discoveredPeers.count { it.transportType == com.mysocial.mesh.protocol.TransportType.WIFI_AWARE }
+    val iosCount = discoveredPeers.count { it.transportType == com.mysocial.mesh.protocol.TransportType.IOS_COMPANION }
+    val lastSyncLabel = lastManualSyncMs?.let {
+        android.text.format.DateUtils.getRelativeTimeSpanString(
+            it,
+            System.currentTimeMillis(),
+            android.text.format.DateUtils.SECOND_IN_MILLIS
+        ).toString()
+    } ?: "Not triggered yet"
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -540,6 +555,84 @@ fun MeshSyncScreen(
             SettingsTopBar(title = "Nearby Sharing & Sync", onNavigateBack = onNavigateBack)
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // Live Mesh Diagnostics & Manual Sync Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .border(0.5.dp, FbBorder, RoundedCornerShape(12.dp)),
+                colors = CardDefaults.cardColors(containerColor = FbSurface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Mesh Diagnostics",
+                                color = FbTextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "${discoveredPeers.size} active peers • Last manual sync: $lastSyncLabel",
+                                color = FbTextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.triggerManualSync(onForceSync)
+                                Toast.makeText(context, "Syncing with nearby peers...", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = FacebookBlue),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Sync,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Force Sync", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = FbDivider, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("BLE: $bleCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Wi-Fi: $wifiCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Aware: $awareCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("iOS: $iosCount", color = FbTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("LoRa: ${loraState.name}", color = FbTextSecondary, fontSize = 11.5.sp)
+                        Text("Entries: ${dbStats.totalEntries} • Authors: ${dbStats.totalAuthors}", color = FbTextSecondary, fontSize = 11.5.sp)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Sync Frequency Card
             Card(

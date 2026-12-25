@@ -262,5 +262,33 @@ class GroupManager(
             Result.failure(e)
         }
     }
+
+    suspend fun deleteGroupMessage(messageId: String) = withContext(Dispatchers.IO) {
+        db.groupDao().deleteMessage(messageId)
+    }
+
+    suspend fun retryGroupMessage(messageId: String, myDisplayName: String = "Me"): Result<GroupMessageEntity> =
+        withContext(Dispatchers.IO) {
+            val existing = db.groupDao().getMessageById(messageId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Message not found: $messageId"))
+            if (!existing.isOutgoing) {
+                return@withContext Result.failure(IllegalStateException("Cannot retry an incoming message"))
+            }
+            val text = existing.plaintextSnippet ?: ""
+            db.groupDao().deleteMessage(messageId)
+            sendGroupMessage(
+                groupId = existing.groupId,
+                text = text,
+                myDisplayName = myDisplayName,
+                mediaBlobHash = existing.mediaBlobHash,
+                mediaType = existing.mediaType
+            )
+        }
+
+    suspend fun leaveAndDeleteGroup(groupId: String) = withContext(Dispatchers.IO) {
+        db.groupDao().deleteMessagesForGroup(groupId)
+        db.groupDao().deleteMembersForGroup(groupId)
+        db.groupDao().deleteGroup(groupId)
+    }
 }
 

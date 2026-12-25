@@ -179,6 +179,23 @@ class PttWalkieTalkieManager(
     private val _recordingError = MutableStateFlow<String?>(null)
     val recordingError: StateFlow<String?> = _recordingError.asStateFlow()
 
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private fun computeNormalizedRms(pcm: ByteArray, length: Int): Float {
+        if (length < 2) return 0f
+        val sampleCount = length / 2
+        var sumSq = 0.0
+        for (i in 0 until sampleCount) {
+            val b0 = pcm[i * 2].toInt() and 0xFF
+            val b1 = pcm[i * 2 + 1].toInt()
+            val sample = ((b1 shl 8) or b0).toShort().toDouble() / 32768.0
+            sumSq += sample * sample
+        }
+        val rms = kotlin.math.sqrt(sumSq / sampleCount).toFloat()
+        return (rms * 4.0f).coerceIn(0f, 1f)
+    }
+
     fun clearRecordingError() {
         _recordingError.value = null
     }
@@ -279,6 +296,7 @@ class PttWalkieTalkieManager(
                         val read = record.read(readChunk, 0, readChunk.size)
                         if (read > 0) {
                             sessionStream.write(readChunk, 0, read)
+                            _audioLevel.value = computeNormalizedRms(readChunk, read)
                         } else if (read < 0) {
                             Log.w(TAG, "AudioRecord read error ($read), stopping recording")
                             _recordingError.value = "Microphone read error ($read)"
@@ -307,6 +325,7 @@ class PttWalkieTalkieManager(
                     _isRecording.value = false
                 }
             } finally {
+                _audioLevel.value = 0f
                 synchronized(recordLock) {
                     val toRelease = sessionRecord ?: activeAudioRecord
                     try {
@@ -343,6 +362,7 @@ class PttWalkieTalkieManager(
                 break
             }
             targetStream.write(dummyPcm)
+            _audioLevel.value = computeNormalizedRms(dummyPcm, dummyPcm.size)
             delay(100)
         }
     }
@@ -494,6 +514,10 @@ class PttWalkieTalkieManager(
                     var offset = 0
                     while (offset < fullAudio.size) {
                         val toWrite = minOf(streamBufferSize, fullAudio.size - offset)
+                        val chunkRms = if (toWrite >= 2) {
+                            computeNormalizedRms(fullAudio.copyOfRange(offset, offset + toWrite), toWrite)
+                        } else 0f
+                        _audioLevel.value = chunkRms
                         val written = audioTrack.write(fullAudio, offset, toWrite)
                         if (written < 0) {
                             Log.w(TAG, "AudioTrack write error ($written), aborting playback")
@@ -520,6 +544,7 @@ class PttWalkieTalkieManager(
                 } catch (e: Exception) {
                     Log.w(TAG, "AudioTrack playback error: ${e.message}")
                 } finally {
+                    _audioLevel.value = 0f
                     try {
                         audioTrack?.stop()
                     } catch (_: Exception) {}

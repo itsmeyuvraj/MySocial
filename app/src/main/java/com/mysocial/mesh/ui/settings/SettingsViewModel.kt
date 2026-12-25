@@ -33,6 +33,18 @@ class SettingsViewModel(
         repository.appSettings?.syncIntervalSeconds
             ?: MutableStateFlow(10).asStateFlow()
 
+    val discoveredPeers: StateFlow<List<com.mysocial.mesh.transport.DiscoveredPeer>> =
+        repository.discoveredPeers
+
+    private val _lastManualSyncMs = MutableStateFlow<Long?>(null)
+    val lastManualSyncMs: StateFlow<Long?> = _lastManualSyncMs.asStateFlow()
+
+    fun triggerManualSync(onForceSync: (() -> Unit)?) {
+        _lastManualSyncMs.value = System.currentTimeMillis()
+        repository.logActivity("Manual mesh sync triggered")
+        onForceSync?.invoke()
+    }
+
     fun setSyncInterval(seconds: Int) {
         repository.appSettings?.setSyncIntervalSeconds(seconds)
         repository.logActivity("Update check set to $seconds seconds")

@@ -607,7 +607,8 @@ class MainActivity : ComponentActivity() {
                         )
                         SettingsSubScreen.MESH_SYNC -> MeshSyncScreen(
                             viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null }
+                            onNavigateBack = { currentSettingsSubScreen = null },
+                            onForceSync = { syncService?.forceSyncAll() }
                         )
                         SettingsSubScreen.MULE_STORAGE -> MuleStorageScreen(
                             viewModel = settingsViewModel,

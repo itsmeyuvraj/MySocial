@@ -361,6 +361,26 @@ class MeshRepository(
     }
 
     /**
+     * Deletes a single PTT voice burst entry matching [burstId] from the ledger.
+     */
+    suspend fun deletePttVoiceBurst(burstId: String): Boolean = withContext(Dispatchers.IO) {
+        val entries = db.logEntryDao().getEntriesByContentType(ContentType.PTT_VOICE_BURST)
+        var deleted = false
+        for (entry in entries) {
+            val matches = try {
+                com.mysocial.mesh.model.PttVoiceBurstPayload.fromJson(entry.contentJson).burstId == burstId
+            } catch (_: Exception) {
+                false
+            }
+            if (matches) {
+                db.logEntryDao().deleteEntry(entry.entryHash)
+                deleted = true
+            }
+        }
+        deleted
+    }
+
+    /**
      * Observes posts authored by a specific user (e.g. self profile timeline).
      */
     fun observePostsByAuthor(authorId: String): Flow<List<PostWithAuthor>> {

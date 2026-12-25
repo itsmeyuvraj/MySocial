@@ -45,8 +45,17 @@ interface GroupDao {
     @Query("SELECT * FROM group_messages WHERE groupId = :groupId ORDER BY timestamp ASC")
     suspend fun getMessagesForGroup(groupId: String): List<GroupMessageEntity>
 
+    @Query("SELECT * FROM group_messages WHERE messageId = :messageId LIMIT 1")
+    suspend fun getMessageById(messageId: String): GroupMessageEntity?
+
+    @Query("DELETE FROM group_messages WHERE messageId = :messageId")
+    suspend fun deleteMessage(messageId: String)
+
     @Query("DELETE FROM group_messages WHERE groupId = :groupId")
     suspend fun deleteMessagesForGroup(groupId: String)
+
+    @Query("DELETE FROM group_members WHERE groupId = :groupId")
+    suspend fun deleteMembersForGroup(groupId: String)
 
     @Query("UPDATE group_messages SET status = :status WHERE messageId = :messageId")
     suspend fun updateMessageStatus(messageId: String, status: Int)

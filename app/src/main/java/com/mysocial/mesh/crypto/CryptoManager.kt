@@ -146,6 +146,11 @@ class CryptoManager private constructor(
         }
     }
 
+    /**
+     * Returns a defensive copy of the raw 32-byte Ed25519 private seed for encrypted backup export.
+     */
+    internal fun exportPrivateSeed(): ByteArray = privateKeyBytes.copyOf()
+
     companion object {
         private const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val MASTER_KEY_ALIAS = "MySocialMeshMasterKey_v1"
@@ -408,6 +413,35 @@ class CryptoManager private constructor(
                 .apply()
 
             return CryptoManager(authorId, publicKeyBytes, privateKeyBytes)
+        }
+
+        /**
+         * Persists a restored 32-byte Ed25519 private seed encrypted via Android Keystore
+         * and replaces the in-memory singleton. Callers should prompt an app restart so running
+         * services rebind to the restored identity.
+         */
+        fun restoreIdentityFromSeed(context: Context, seed: ByteArray): CryptoManager {
+            require(seed.size == 32) { "Ed25519 private seed must be 32 bytes" }
+            val privParams = Ed25519PrivateKeyParameters(seed, 0)
+            val pubParams = privParams.generatePublicKey()
+            val privateKeyBytes = privParams.encoded
+            val publicKeyBytes = pubParams.encoded
+            val authorId = formatAuthorId(publicKeyBytes)
+            val (iv, ciphertext) = encryptWithAndroidKeystore(privateKeyBytes)
+
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(PREF_KEY_IV, Base64.getEncoder().encodeToString(iv))
+                .putString(PREF_KEY_CIPHERTEXT, Base64.getEncoder().encodeToString(ciphertext))
+                .putString(PREF_KEY_PUBLIC, Base64.getEncoder().encodeToString(publicKeyBytes))
+                .putString(PREF_KEY_AUTHOR_ID, authorId)
+                .apply()
+
+            val restored = CryptoManager(authorId, publicKeyBytes, privateKeyBytes)
+            synchronized(this) {
+                INSTANCE = restored
+            }
+            return restored
         }
 
         /**
