@@ -33,23 +33,24 @@ object BatteryOptimizationHelper {
     @SuppressLint("BatteryLife")
     fun requestIgnoreBatteryOptimizations(context: Context) {
         val packageName = context.packageName
+        val isActivity = context is android.app.Activity
         try {
             val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                 data = Uri.parse("package:$packageName")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                if (!isActivity) flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             context.startActivity(directIntent)
         } catch (_: Exception) {
             try {
                 val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    if (!isActivity) flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
                 context.startActivity(listIntent)
             } catch (_: Exception) {
                 try {
                     val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                         data = Uri.parse("package:$packageName")
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        if (!isActivity) flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
                     context.startActivity(appDetailsIntent)
                 } catch (_: Exception) {

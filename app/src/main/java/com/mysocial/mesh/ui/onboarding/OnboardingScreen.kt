@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,7 @@ fun OnboardingScreen(
     var displayName by remember { mutableStateOf(if (defaultName.startsWith("SM-") || defaultName.length > 20) "Neighbor" else defaultName) }
     var bio by remember { mutableStateOf("Connecting with friends offline on MySocial") }
     var agreedToGuidelines by remember { mutableStateOf(false) }
+    var hasAutoPromptedBattery by remember { mutableStateOf(false) }
 
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
@@ -205,6 +207,8 @@ fun OnboardingScreen(
                         2 -> StepPermissionsAndTerms(
                             agreedToGuidelines = agreedToGuidelines,
                             onAgreedChange = { agreedToGuidelines = it },
+                            hasAutoPromptedBattery = hasAutoPromptedBattery,
+                            onAutoPromptedBattery = { hasAutoPromptedBattery = true },
                             onOpenPrivacyPolicy = { showPrivacyDialog = true },
                             onOpenTerms = { showTermsDialog = true }
                         )
@@ -481,10 +485,37 @@ private fun StepIdentity(
 private fun StepPermissionsAndTerms(
     agreedToGuidelines: Boolean,
     onAgreedChange: (Boolean) -> Unit,
+    hasAutoPromptedBattery: Boolean,
+    onAutoPromptedBattery: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onOpenTerms: () -> Unit
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
+    var isBatteryExempt by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+
+    LaunchedEffect(Unit) {
+        if (!isBatteryExempt && !hasAutoPromptedBattery) {
+            onAutoPromptedBattery()
+            BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryExempt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -548,24 +579,6 @@ private fun StepPermissionsAndTerms(
         Spacer(modifier = Modifier.height(16.dp))
 
         // Background Reliability & Battery Optimization Card
-        val context = LocalContext.current
-        var isBatteryExempt by remember {
-            mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
-        }
-
-        val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    isBatteryExempt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-            }
-        }
-
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = FbSurfaceElevated),
