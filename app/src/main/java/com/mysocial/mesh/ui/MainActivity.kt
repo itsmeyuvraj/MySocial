@@ -13,9 +13,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -502,7 +518,11 @@ class MainActivity : ComponentActivity() {
 
         Scaffold(
             bottomBar = {
-                if (currentSettingsSubScreen == null && activeChatPeer == null && activeProfilePeer == null) {
+                AnimatedVisibility(
+                    visible = currentSettingsSubScreen == null && activeChatPeer == null && activeProfilePeer == null,
+                    enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140))
+                ) {
                     Surface(
                         color = FbSurface,
                         shadowElevation = 0.dp
@@ -517,6 +537,14 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 NavigationTab.values().forEachIndexed { index, tab ->
                                     val isSelected = selectedTab == index
+                                    val iconScale by animateFloatAsState(
+                                        targetValue = if (isSelected) 1.14f else 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        ),
+                                        label = "nav_icon_scale_$index"
+                                    )
                                     NavigationBarItem(
                                         selected = isSelected,
                                         onClick = { selectedTab = index },
@@ -530,6 +558,12 @@ class MainActivity : ComponentActivity() {
                                             )
                                         },
                                         icon = {
+                                            val iconMod = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
                                             if (tab == NavigationTab.CHATS && totalUnreadCount > 0) {
                                                 BadgedBox(
                                                     badge = {
@@ -548,14 +582,14 @@ class MainActivity : ComponentActivity() {
                                                     Icon(
                                                         imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                                         contentDescription = tab.title,
-                                                        modifier = Modifier.size(22.dp)
+                                                        modifier = iconMod
                                                     )
                                                 }
                                             } else {
                                                 Icon(
                                                     imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                                     contentDescription = tab.title,
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = iconMod
                                                 )
                                             }
                                         },
@@ -579,131 +613,187 @@ class MainActivity : ComponentActivity() {
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                val chatPeer = activeChatPeer
-                val profilePeer = activeProfilePeer
-                if (chatPeer != null) {
-                    val peer = chatPeer
-                    val chatViewModel = remember(peer.first) {
-                        ChatViewModel(peer.first, repository)
-                    }
-                    ChatScreen(
-                        viewModel = chatViewModel,
-                        peerDisplayName = peer.second,
-                        onNavigateBack = { activeChatPeer = null }
-                    )
-                } else if (profilePeer != null) {
-                    val peer = profilePeer
-                    BackHandler { activeProfilePeer = null }
-                    PeerProfileScreen(
-                        peerAuthorId = peer.first,
-                        peerDisplayName = peer.second,
-                        repository = repository,
-                        onNavigateBack = { activeProfilePeer = null },
-                        onOpenChat = { peerId, peerName ->
-                            activeChatPeer = Pair(peerId, peerName)
-                        }
-                    )
-                } else if (currentSettingsSubScreen != null) {
-                    BackHandler { currentSettingsSubScreen = null }
-                    when (currentSettingsSubScreen) {
-                        SettingsSubScreen.APPEARANCE -> AppearanceScreen(
-                            viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null }
-                        )
-                        SettingsSubScreen.MESH_SYNC -> MeshSyncScreen(
-                            viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null },
-                            onForceSync = { syncService?.forceSyncAll() }
-                        )
-                        SettingsSubScreen.MULE_STORAGE -> MuleStorageScreen(
-                            viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null }
-                        )
-                        SettingsSubScreen.ABOUT -> AboutScreen(
-                            viewModel = settingsViewModel,
-                            onNavigateBack = { currentSettingsSubScreen = null }
-                        )
-                        null -> {}
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Top Permission Warning Banner if permissions are missing
-                        AnimatedVisibility(visible = !hasPermissions) {
-                            PermissionWarningBanner(onRequestPermissions = { requestMeshPermissions() })
-                        }
+                val routeKey: String = when {
+                    activeChatPeer != null -> "CHAT:${activeChatPeer!!.first}"
+                    activeProfilePeer != null -> "PROFILE:${activeProfilePeer!!.first}"
+                    currentSettingsSubScreen != null -> "SETTINGS:${currentSettingsSubScreen!!.name}"
+                    else -> "TABS"
+                }
 
-                        // P2P APK Auto-Update Notification Banner
-                        AnimatedVisibility(visible = availablePeerUpdate != null) {
-                            availablePeerUpdate?.let { update ->
-                                PeerUpdateReadyBanner(
-                                    updateInfo = update,
-                                    onInstall = { peerApkUpdateManager.installUpdate(this@MainActivity, update) },
-                                    onDismiss = { peerApkUpdateManager.dismissUpdate() }
+                AnimatedContent(
+                    targetState = routeKey,
+                    transitionSpec = {
+                        val enteringSubScreen = targetState != "TABS"
+                        if (enteringSubScreen) {
+                            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                fadeIn(tween(200)))
+                                .togetherWith(
+                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 8 } +
+                                        fadeOut(tween(150))
+                                )
+                        } else {
+                            (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.98f))
+                                .togetherWith(
+                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeOut(tween(150))
+                                )
+                        }
+                    },
+                    label = "root_route_transition"
+                ) { activeRoute ->
+                    when {
+                        activeRoute.startsWith("CHAT:") -> {
+                            val peer = activeChatPeer ?: return@AnimatedContent
+                            val chatViewModel = remember(peer.first) {
+                                ChatViewModel(peer.first, repository)
+                            }
+                            ChatScreen(
+                                viewModel = chatViewModel,
+                                peerDisplayName = peer.second,
+                                onNavigateBack = { activeChatPeer = null }
+                            )
+                        }
+                        activeRoute.startsWith("PROFILE:") -> {
+                            val peer = activeProfilePeer ?: return@AnimatedContent
+                            BackHandler { activeProfilePeer = null }
+                            PeerProfileScreen(
+                                peerAuthorId = peer.first,
+                                peerDisplayName = peer.second,
+                                repository = repository,
+                                onNavigateBack = { activeProfilePeer = null },
+                                onOpenChat = { peerId, peerName ->
+                                    activeChatPeer = Pair(peerId, peerName)
+                                }
+                            )
+                        }
+                        activeRoute.startsWith("SETTINGS:") -> {
+                            val subScreen = currentSettingsSubScreen ?: return@AnimatedContent
+                            BackHandler { currentSettingsSubScreen = null }
+                            when (subScreen) {
+                                SettingsSubScreen.APPEARANCE -> AppearanceScreen(
+                                    viewModel = settingsViewModel,
+                                    onNavigateBack = { currentSettingsSubScreen = null }
+                                )
+                                SettingsSubScreen.MESH_SYNC -> MeshSyncScreen(
+                                    viewModel = settingsViewModel,
+                                    onNavigateBack = { currentSettingsSubScreen = null },
+                                    onForceSync = { syncService?.forceSyncAll() }
+                                )
+                                SettingsSubScreen.MULE_STORAGE -> MuleStorageScreen(
+                                    viewModel = settingsViewModel,
+                                    onNavigateBack = { currentSettingsSubScreen = null }
+                                )
+                                SettingsSubScreen.ABOUT -> AboutScreen(
+                                    viewModel = settingsViewModel,
+                                    onNavigateBack = { currentSettingsSubScreen = null }
                                 )
                             }
                         }
+                        else -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Top Permission Warning Banner if permissions are missing
+                                AnimatedVisibility(visible = !hasPermissions) {
+                                    PermissionWarningBanner(onRequestPermissions = { requestMeshPermissions() })
+                                }
 
-                        // P2P APK Downloading in Background Banner
-                        AnimatedVisibility(visible = isDownloadingPeerUpdate) {
-                            PeerUpdateDownloadingBanner(progress = peerDownloadProgress)
-                        }
+                                // P2P APK Auto-Update Notification Banner
+                                AnimatedVisibility(visible = availablePeerUpdate != null) {
+                                    availablePeerUpdate?.let { update ->
+                                        PeerUpdateReadyBanner(
+                                            updateInfo = update,
+                                            onInstall = { peerApkUpdateManager.installUpdate(this@MainActivity, update) },
+                                            onDismiss = { peerApkUpdateManager.dismissUpdate() }
+                                        )
+                                    }
+                                }
 
-                        // Screen Body
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            when (selectedTab) {
-                                0 -> FeedScreen(
-                                    viewModel = feedViewModel,
-                                    onNavigateToCompose = { mode ->
-                                        composerViewModel.resetForMode(mode)
-                                        showComposer = true
-                                    },
-                                    onNavigateToMessages = { selectedTab = 3 },
-                                    onNavigateToChat = { peerId, peerName ->
-                                        activeChatPeer = Pair(peerId, peerName)
-                                    },
-                                    onNavigateToAppearance = { currentSettingsSubScreen = SettingsSubScreen.APPEARANCE },
-                                    onNavigateToMeshSync = { currentSettingsSubScreen = SettingsSubScreen.MESH_SYNC },
-                                    onNavigateToMuleStorage = { currentSettingsSubScreen = SettingsSubScreen.MULE_STORAGE },
-                                    onNavigateToAbout = { currentSettingsSubScreen = SettingsSubScreen.ABOUT },
-                                    onRefresh = {
-                                        feedViewModel.refresh {
-                                            syncService?.forceSyncAll()
+                                // P2P APK Downloading in Background Banner
+                                AnimatedVisibility(visible = isDownloadingPeerUpdate) {
+                                    PeerUpdateDownloadingBanner(progress = peerDownloadProgress)
+                                }
+
+                                // Screen Body with directional tab transition
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    AnimatedContent(
+                                        targetState = selectedTab,
+                                        transitionSpec = {
+                                            val forward = targetState > initialState
+                                            val slideOffset = { width: Int -> if (forward) width / 14 else -width / 14 }
+                                            val exitOffset = { width: Int -> if (forward) -width / 14 else width / 14 }
+                                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing), slideOffset) +
+                                                fadeIn(tween(180)))
+                                                .togetherWith(
+                                                    slideOutHorizontally(tween(180, easing = FastOutSlowInEasing), exitOffset) +
+                                                        fadeOut(tween(120))
+                                                )
+                                        },
+                                        label = "tab_content_transition"
+                                    ) { tabIndex ->
+                                        when (tabIndex) {
+                                            0 -> FeedScreen(
+                                                viewModel = feedViewModel,
+                                                onNavigateToCompose = { mode ->
+                                                    composerViewModel.resetForMode(mode)
+                                                    showComposer = true
+                                                },
+                                                onNavigateToMessages = { selectedTab = 3 },
+                                                onNavigateToChat = { peerId, peerName ->
+                                                    activeChatPeer = Pair(peerId, peerName)
+                                                },
+                                                onNavigateToAppearance = { currentSettingsSubScreen = SettingsSubScreen.APPEARANCE },
+                                                onNavigateToMeshSync = { currentSettingsSubScreen = SettingsSubScreen.MESH_SYNC },
+                                                onNavigateToMuleStorage = { currentSettingsSubScreen = SettingsSubScreen.MULE_STORAGE },
+                                                onNavigateToAbout = { currentSettingsSubScreen = SettingsSubScreen.ABOUT },
+                                                onRefresh = {
+                                                    feedViewModel.refresh {
+                                                        syncService?.forceSyncAll()
+                                                    }
+                                                }
+                                            )
+                                            1 -> RadarScreen(
+                                                viewModel = radarViewModel,
+                                                onNavigateToPeerProfile = { peerId, peerName ->
+                                                    activeProfilePeer = Pair(peerId, peerName)
+                                                },
+                                                onNavigateToChat = { peerId, peerName ->
+                                                    activeChatPeer = Pair(peerId, peerName)
+                                                }
+                                            )
+                                            2 -> WalkieTalkieScreen(viewModel = walkieTalkieViewModel)
+                                            3 -> MessagesListScreen(
+                                                viewModel = messagesViewModel,
+                                                onNavigateBack = { selectedTab = 0 },
+                                                onOpenChat = { peerId, peerName ->
+                                                    activeChatPeer = Pair(peerId, peerName)
+                                                },
+                                                initialGroupId = pendingGroupId,
+                                                onClearInitialGroupId = { pendingGroupId = null }
+                                            )
+                                            4 -> IdentityScreen(viewModel = identityViewModel)
                                         }
                                     }
-                                )
-                                1 -> RadarScreen(
-                                    viewModel = radarViewModel,
-                                    onNavigateToPeerProfile = { peerId, peerName ->
-                                        activeProfilePeer = Pair(peerId, peerName)
-                                    },
-                                    onNavigateToChat = { peerId, peerName ->
-                                        activeChatPeer = Pair(peerId, peerName)
-                                    }
-                                )
-                                2 -> WalkieTalkieScreen(viewModel = walkieTalkieViewModel)
-                                3 -> MessagesListScreen(
-                                    viewModel = messagesViewModel,
-                                    onNavigateBack = { selectedTab = 0 },
-                                    onOpenChat = { peerId, peerName ->
-                                        activeChatPeer = Pair(peerId, peerName)
-                                    },
-                                    initialGroupId = pendingGroupId,
-                                    onClearInitialGroupId = { pendingGroupId = null }
-                                )
-                                4 -> IdentityScreen(viewModel = identityViewModel)
-                            }
 
-                            // Fullscreen Facebook-style Composer Dialog
-                            if (showComposer) {
-                                Dialog(
-                                    onDismissRequest = { showComposer = false },
-                                    properties = DialogProperties(usePlatformDefaultWidth = false)
-                                ) {
-                                    ComposerScreen(
-                                        viewModel = composerViewModel,
-                                        onPostPublished = { showComposer = false },
-                                        onDismiss = { showComposer = false }
-                                    )
+                                    // Fullscreen Composer Dialog with smooth slide-up entrance
+                                    if (showComposer) {
+                                        Dialog(
+                                            onDismissRequest = { showComposer = false },
+                                            properties = DialogProperties(usePlatformDefaultWidth = false)
+                                        ) {
+                                            var composerVisible by remember { mutableStateOf(false) }
+                                            LaunchedEffect(Unit) { composerVisible = true }
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = composerVisible,
+                                                enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(180)),
+                                                exit = fadeOut(tween(150))
+                                            ) {
+                                                ComposerScreen(
+                                                    viewModel = composerViewModel,
+                                                    onPostPublished = { showComposer = false },
+                                                    onDismiss = { showComposer = false }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

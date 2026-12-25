@@ -319,7 +319,9 @@ fun GroupChatScreen(
             items(messages, key = { it.messageId }) { msg ->
                 val isOutgoing = msg.isOutgoing
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .animateItem()
+                        .fillMaxWidth(),
                     horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
                 ) {
                     if (!isOutgoing) {

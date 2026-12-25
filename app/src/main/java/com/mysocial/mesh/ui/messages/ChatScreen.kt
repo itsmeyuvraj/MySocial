@@ -9,6 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -632,28 +636,35 @@ fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             itemsIndexed(displayedMessages, key = { _, message -> message.messageId }) { index, message ->
-                                val showDateDivider = index == 0 || !isSameDay(message.timestamp, displayedMessages[index - 1].timestamp)
-                                if (showDateDivider) {
-                                    ChatDateDivider(timestamp = message.timestamp)
+                                Column(modifier = Modifier.animateItem()) {
+                                    val showDateDivider = index == 0 || !isSameDay(message.timestamp, displayedMessages[index - 1].timestamp)
+                                    if (showDateDivider) {
+                                        ChatDateDivider(timestamp = message.timestamp)
+                                    }
+                                    MessageBubble(
+                                        message = message,
+                                        voicePlayer = viewModel.voicePlayer,
+                                        viewModel = viewModel,
+                                        onLongClick = { selectedMessageForActions = message }
+                                    )
                                 }
-                                MessageBubble(
-                                    message = message,
-                                    voicePlayer = viewModel.voicePlayer,
-                                    viewModel = viewModel,
-                                    onLongClick = { selectedMessageForActions = message }
-                                )
                             }
                         }
                     }
 
-                    if (showScrollToLatest && displayedMessages.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = showScrollToLatest && displayedMessages.isNotEmpty(),
+                        enter = scaleIn(tween(180)) + fadeIn(tween(160)),
+                        exit = scaleOut(tween(140)) + fadeOut(tween(120)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(14.dp)
+                    ) {
                         Surface(
                             shape = CircleShape,
                             color = FbSurfaceElevated,
                             shadowElevation = 4.dp,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(14.dp)
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .border(0.8.dp, FbBorder, CircleShape)

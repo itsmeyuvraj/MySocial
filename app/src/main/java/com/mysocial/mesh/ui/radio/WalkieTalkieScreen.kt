@@ -392,7 +392,9 @@ fun WalkieTalkieScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.deleteBurst(burst.burstId)
                         },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -590,6 +592,15 @@ private fun CentralPttButtonStage(
         label = "btn_icon_tint"
     )
 
+    val pttPressScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isRecording) 0.92f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+        ),
+        label = "ptt_press_scale"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -617,6 +628,7 @@ private fun CentralPttButtonStage(
         Surface(
             modifier = Modifier
                 .size(170.dp)
+                .scale(pttPressScale)
                 .clip(CircleShape)
                 .pointerInput(Unit) {
                     detectTapGestures(

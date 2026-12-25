@@ -2,8 +2,12 @@ package com.mysocial.mesh.ui.feed
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -370,6 +374,7 @@ fun FeedScreen(
                             PostCard(
                                 postWithAuthor = postWithAuthor,
                                 modifier = Modifier
+                                    .animateItem()
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                                     .clip(RoundedCornerShape(20.dp)),
                                 onLikeClick = { viewModel.likePost(postWithAuthor.post.entryHash) },
@@ -883,6 +888,27 @@ fun InstagramFeedTabs(
     activePeersCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
+    val nearbyBg by animateColorAsState(
+        targetValue = if (isNearbyFilter) FbSurfaceElevated else Color.Transparent,
+        animationSpec = tween(durationMillis = 200),
+        label = "nearby_tab_bg"
+    )
+    val nearbyText by animateColorAsState(
+        targetValue = if (isNearbyFilter) FbTextPrimary else FbTextSecondary,
+        animationSpec = tween(durationMillis = 180),
+        label = "nearby_tab_text"
+    )
+    val followingBg by animateColorAsState(
+        targetValue = if (!isNearbyFilter) FbSurfaceElevated else Color.Transparent,
+        animationSpec = tween(durationMillis = 200),
+        label = "following_tab_bg"
+    )
+    val followingText by animateColorAsState(
+        targetValue = if (!isNearbyFilter) FbTextPrimary else FbTextSecondary,
+        animationSpec = tween(durationMillis = 180),
+        label = "following_tab_text"
+    )
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -902,7 +928,7 @@ fun InstagramFeedTabs(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(if (isNearbyFilter) FbSurfaceElevated else Color.Transparent)
+                    .background(nearbyBg)
                     .clickable { onSelectFilter(true) }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
@@ -911,7 +937,7 @@ fun InstagramFeedTabs(
                     text = "Nearby",
                     fontSize = 14.sp,
                     fontWeight = if (isNearbyFilter) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isNearbyFilter) FbTextPrimary else FbTextSecondary
+                    color = nearbyText
                 )
             }
 
@@ -919,7 +945,7 @@ fun InstagramFeedTabs(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(if (!isNearbyFilter) FbSurfaceElevated else Color.Transparent)
+                    .background(followingBg)
                     .clickable { onSelectFilter(false) }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
@@ -928,7 +954,7 @@ fun InstagramFeedTabs(
                     text = "Following",
                     fontSize = 14.sp,
                     fontWeight = if (!isNearbyFilter) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (!isNearbyFilter) FbTextPrimary else FbTextSecondary
+                    color = followingText
                 )
             }
         }

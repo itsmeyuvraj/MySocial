@@ -1,6 +1,14 @@
 package com.mysocial.mesh.ui.messages
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -267,6 +275,27 @@ fun MessagesListScreen(
                     }
 
                     // Two-segment pill switcher
+                    val messagesTabBg by animateColorAsState(
+                        targetValue = if (selectedTab == 0) FbSurfaceElevated else Color.Transparent,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "messages_tab_bg"
+                    )
+                    val messagesTabText by animateColorAsState(
+                        targetValue = if (selectedTab == 0) FbTextPrimary else FbTextSecondary,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "messages_tab_text"
+                    )
+                    val groupsTabBg by animateColorAsState(
+                        targetValue = if (selectedTab == 1) FbSurfaceElevated else Color.Transparent,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "groups_tab_bg"
+                    )
+                    val groupsTabText by animateColorAsState(
+                        targetValue = if (selectedTab == 1) FbTextPrimary else FbTextSecondary,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "groups_tab_text"
+                    )
+
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -285,7 +314,7 @@ fun MessagesListScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(if (selectedTab == 0) FbSurfaceElevated else Color.Transparent)
+                                    .background(messagesTabBg)
                                     .clickable { selectedTab = 0 }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
@@ -294,7 +323,7 @@ fun MessagesListScreen(
                                     text = "Messages",
                                     fontSize = 14.sp,
                                     fontWeight = if (selectedTab == 0) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selectedTab == 0) FbTextPrimary else FbTextSecondary
+                                    color = messagesTabText
                                 )
                             }
 
@@ -302,7 +331,7 @@ fun MessagesListScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(if (selectedTab == 1) FbSurfaceElevated else Color.Transparent)
+                                    .background(groupsTabBg)
                                     .clickable { selectedTab = 1 }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
@@ -311,7 +340,7 @@ fun MessagesListScreen(
                                     text = if (groups.isNotEmpty()) "Groups (${groups.size})" else "Groups",
                                     fontSize = 14.sp,
                                     fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selectedTab == 1) FbTextPrimary else FbTextSecondary
+                                    color = groupsTabText
                                 )
                             }
                         }
@@ -326,7 +355,18 @@ fun MessagesListScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            if (selectedTab == 0) {
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val forward = targetState > initialState
+                    val enterOffset = { width: Int -> if (forward) width / 10 else -width / 10 }
+                    val exitOffset = { width: Int -> if (forward) -width / 10 else width / 10 }
+                    (slideInHorizontally(tween(220), enterOffset) + fadeIn(tween(180)))
+                        .togetherWith(slideOutHorizontally(tween(180), exitOffset) + fadeOut(tween(120)))
+                },
+                label = "messages_tab_content"
+            ) { currentTab ->
+            if (currentTab == 0) {
                 if (conversations.isEmpty() && availableFriends.isEmpty()) {
                     // Empty state (no friends, no chats)
                     Column(
@@ -440,17 +480,19 @@ fun MessagesListScreen(
                                 )
                             }
                             items(conversations, key = { it.peerId }) { conversation ->
-                                ConversationItem(
-                                    conversation = conversation,
-                                    onClick = {
-                                        onOpenChat(conversation.peerId, conversation.peerDisplayName ?: "Neighbor")
-                                    }
-                                )
-                                HorizontalDivider(
-                                    color = FbDivider,
-                                    thickness = 0.5.dp,
-                                    modifier = Modifier.padding(start = 76.dp)
-                                )
+                                Column(modifier = Modifier.animateItem()) {
+                                    ConversationItem(
+                                        conversation = conversation,
+                                        onClick = {
+                                            onOpenChat(conversation.peerId, conversation.peerDisplayName ?: "Neighbor")
+                                        }
+                                    )
+                                    HorizontalDivider(
+                                        color = FbDivider,
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(start = 76.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -467,17 +509,19 @@ fun MessagesListScreen(
                                 )
                             }
                             items(friendsToList, key = { "friend_${it.authorId}" }) { friend ->
-                                FriendListItem(
-                                    friend = friend,
-                                    onClick = {
-                                        onOpenChat(friend.authorId, friend.displayName)
-                                    }
-                                )
-                                HorizontalDivider(
-                                    color = FbDivider,
-                                    thickness = 0.5.dp,
-                                    modifier = Modifier.padding(start = 76.dp)
-                                )
+                                Column(modifier = Modifier.animateItem()) {
+                                    FriendListItem(
+                                        friend = friend,
+                                        onClick = {
+                                            onOpenChat(friend.authorId, friend.displayName)
+                                        }
+                                    )
+                                    HorizontalDivider(
+                                        color = FbDivider,
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(start = 76.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -554,6 +598,7 @@ fun MessagesListScreen(
                         items(groups, key = { it.groupId }) { group ->
                             Row(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .clickable { viewingGroup = group }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -607,6 +652,7 @@ fun MessagesListScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

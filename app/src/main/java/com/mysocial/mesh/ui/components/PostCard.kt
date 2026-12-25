@@ -5,10 +5,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -545,23 +555,45 @@ fun PostCard(
                         pollOptions.forEachIndexed { index, optionText ->
                             val votes = voteCounts[index] ?: 0
                             val percent = if (totalVotes > 0) (votes * 100) / totalVotes else 0
+                            val targetFraction = if (totalVotes > 0) votes.toFloat() / totalVotes.toFloat() else 0f
+                            val animatedFraction by animateFloatAsState(
+                                targetValue = targetFraction,
+                                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+                                label = "poll_bar_$index"
+                            )
                             val isSelected = myVotedIndex == index
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) Color(0xFF0095F6).copy(alpha = 0.12f) else FbSurface)
+                                    .background(if (isSelected) Color(0xFF0095F6).copy(alpha = 0.08f) else FbSurface)
                                     .border(
                                         1.dp,
                                         if (isSelected) Color(0xFF0095F6) else FbBorder,
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable { onVotePoll?.invoke(post.entryHash, index) }
-                                    .padding(vertical = 10.dp, horizontal = 12.dp)
                             ) {
+                                // Animated vote progress fill
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(animatedFraction.coerceIn(0f, 1f))
+                                            .height(40.dp)
+                                            .background(
+                                                if (isSelected) Color(0xFF0095F6).copy(alpha = 0.20f)
+                                                else FbBorder.copy(alpha = 0.35f)
+                                            )
+                                    )
+                                }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -605,7 +637,20 @@ fun PostCard(
                 }
             }
 
-            // Modern Instagram Action Bar (Heart, Comment Bubble, Share Paper Plane, Bookmark)
+            // Modern Action Bar (Heart, Comment Bubble, Share Paper Plane)
+            val heartScale by animateFloatAsState(
+                targetValue = if (isLiked) 1.18f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "heart_scale"
+            )
+            val heartTint by animateColorAsState(
+                targetValue = if (isLiked) Color(0xFFED4956) else FbTextPrimary,
+                animationSpec = tween(durationMillis = 180),
+                label = "heart_tint"
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -615,13 +660,20 @@ fun PostCard(
                 // Heart / Like Button
                 IconButton(
                     onClick = onLikeClick,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier
+                        .size(32.dp)
+                        .pressScale(0.84f)
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Like",
-                        tint = if (isLiked) Color(0xFFED4956) else FbTextPrimary,
-                        modifier = Modifier.size(26.dp)
+                        tint = heartTint,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .graphicsLayer {
+                                scaleX = heartScale
+                                scaleY = heartScale
+                            }
                     )
                 }
 
@@ -630,7 +682,9 @@ fun PostCard(
                 // Comment Button
                 IconButton(
                     onClick = onReplyClick,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier
+                        .size(32.dp)
+                        .pressScale(0.88f)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ChatBubbleOutline,
@@ -645,7 +699,9 @@ fun PostCard(
                 // Share / Direct Send Button
                 IconButton(
                     onClick = triggerShare,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier
+                        .size(32.dp)
+                        .pressScale(0.88f)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Send,
@@ -656,15 +712,28 @@ fun PostCard(
                 }
             }
 
-            // Likes Counter (Instagram style: "15 likes")
-            if (likeCount > 0) {
-                Text(
-                    text = if (likeCount == 1) "1 like" else "$likeCount likes",
-                    color = FbTextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.5.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp)
-                )
+            // Rolling Likes Counter
+            AnimatedVisibility(visible = likeCount > 0) {
+                AnimatedContent(
+                    targetState = likeCount,
+                    transitionSpec = {
+                        (slideInVertically(tween(180)) { height -> if (targetState > initialState) height / 2 else -height / 2 } +
+                            fadeIn(tween(150)))
+                            .togetherWith(
+                                slideOutVertically(tween(160)) { height -> if (targetState > initialState) -height / 2 else height / 2 } +
+                                    fadeOut(tween(120))
+                            )
+                    },
+                    label = "like_count_roll"
+                ) { count ->
+                    Text(
+                        text = if (count == 1) "1 like" else "$count likes",
+                        color = FbTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp)
+                    )
+                }
             }
 
             // Caption (For photo posts, Instagram renders: username caption)

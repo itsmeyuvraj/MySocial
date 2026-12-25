@@ -553,7 +553,9 @@ fun IdentityScreen(
                             isAuthorOnline = true,
                             isFriend = false,
                             isLiked = postItem.post.entryHash in likedPostHashes,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .animateItem()
+                                .fillMaxWidth()
                         )
                     }
                 }

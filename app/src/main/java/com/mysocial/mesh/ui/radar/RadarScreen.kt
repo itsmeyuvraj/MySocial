@@ -204,7 +204,8 @@ fun RadarScreen(
                             },
                             onMessageClick = {
                                 onNavigateToChat(peer.peerId, peer.peerName)
-                            }
+                            },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
