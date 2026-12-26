@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,11 +60,19 @@ fun Modifier.pressScale(
             scaleY = scale
         }
         .pointerInput(Unit) {
+            val touchSlop = viewConfiguration.touchSlop
             while (true) {
                 awaitPointerEventScope {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
                     isPressed = true
-                    waitForUpOrCancellation()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed || change.isConsumed || (change.position - startPos).getDistance() > touchSlop) {
+                            break
+                        }
+                    }
                     isPressed = false
                 }
             }

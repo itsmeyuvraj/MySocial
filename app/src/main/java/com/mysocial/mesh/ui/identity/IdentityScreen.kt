@@ -565,7 +565,7 @@ fun IdentityScreen(
         // Instagram-style Post Details & Comments Bottom Sheet
         val postForComments = selectedPostForComments
         if (postForComments != null) {
-            val targetPost = postForComments
+            val targetPost = myPosts.find { it.post.entryHash == postForComments.post.entryHash } ?: postForComments
             val comments by viewModel.observeReplies(targetPost.post.entryHash).collectAsState(initial = emptyList())
 
             com.mysocial.mesh.ui.components.PostCommentsSheet(

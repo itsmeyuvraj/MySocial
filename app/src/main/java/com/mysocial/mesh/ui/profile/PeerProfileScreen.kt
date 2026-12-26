@@ -511,26 +511,26 @@ fun PeerProfileScreen(
             QrScannerDialog(
                 onDismiss = { showQrScanner = false },
                 onQrScanned = { scannedText ->
-                    val trimmed = scannedText.trim()
-                    val trustData = TrustQrUtils.parseAndVerifyTrustPayload(trimmed)
-                    when {
-                        trustData == null || !trustData.isValidSignature -> {
-                            Toast.makeText(
-                                context,
-                                "Invalid or unverified QR code. Scan $resolvedName's trust QR.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        !trustData.authorId.equals(peerAuthorId, ignoreCase = true) -> {
-                            Toast.makeText(
-                                context,
-                                "This QR doesn't belong to $resolvedName.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        else -> {
-                            showQrScanner = false
-                            coroutineScope.launch {
+                    coroutineScope.launch {
+                        val trimmed = scannedText.trim()
+                        val trustData = TrustQrUtils.parseAndVerifyTrustPayload(trimmed)
+                        when {
+                            trustData == null || !trustData.isValidSignature -> {
+                                Toast.makeText(
+                                    context,
+                                    "Invalid or unverified QR code. Scan $resolvedName's trust QR.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            !trustData.authorId.equals(peerAuthorId, ignoreCase = true) -> {
+                                Toast.makeText(
+                                    context,
+                                    "This QR doesn't belong to $resolvedName.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            else -> {
+                                showQrScanner = false
                                 repository.toggleFollow(peerAuthorId, true)
                                 repository.setVerifiedInPerson(peerAuthorId, true)
                                 val cleanName = trustData.displayName.takeIf { it.isNotBlank() && it != "User" && it != "MeshPeer" }

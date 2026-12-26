@@ -137,6 +137,7 @@ import com.mysocial.mesh.utils.AppUpdateInfo
 import com.mysocial.mesh.utils.UpdateManager
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -254,6 +255,7 @@ class MainActivity : ComponentActivity() {
                                 // Background chunk streaming
                             }
                             is com.mysocial.mesh.protocol.SyncEvent.BlobCompleted -> {
+                                com.mysocial.mesh.ui.components.AvatarCache.onBlobAvailable(event.blobHash)
                                 val name = repository.getPeerName(event.peerId)
                                 repository.logActivity("Received photo from $name")
                             }
@@ -773,23 +775,35 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // Fullscreen Composer Dialog with smooth slide-up entrance
+                                    // Fullscreen Composer Dialog with smooth slide-up entrance and exit
                                     if (showComposer) {
+                                        var composerVisible by remember { mutableStateOf(false) }
+                                        var isDismissing by remember { mutableStateOf(false) }
+                                        val composerScope = rememberCoroutineScope()
+                                        LaunchedEffect(Unit) { composerVisible = true }
+                                        val dismissComposer: () -> Unit = {
+                                            if (!isDismissing) {
+                                                isDismissing = true
+                                                composerVisible = false
+                                                composerScope.launch {
+                                                    delay(160L)
+                                                    showComposer = false
+                                                }
+                                            }
+                                        }
                                         Dialog(
-                                            onDismissRequest = { showComposer = false },
+                                            onDismissRequest = dismissComposer,
                                             properties = DialogProperties(usePlatformDefaultWidth = false)
                                         ) {
-                                            var composerVisible by remember { mutableStateOf(false) }
-                                            LaunchedEffect(Unit) { composerVisible = true }
                                             androidx.compose.animation.AnimatedVisibility(
                                                 visible = composerVisible,
                                                 enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(180)),
-                                                exit = fadeOut(tween(150))
+                                                exit = slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(140))
                                             ) {
                                                 ComposerScreen(
                                                     viewModel = composerViewModel,
-                                                    onPostPublished = { showComposer = false },
-                                                    onDismiss = { showComposer = false }
+                                                    onPostPublished = dismissComposer,
+                                                    onDismiss = dismissComposer
                                                 )
                                             }
                                         }

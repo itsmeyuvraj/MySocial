@@ -159,6 +159,10 @@ class IdentityViewModel(
     fun processScannedQr(scannedText: String, onResult: (success: Boolean, message: String) -> Unit): kotlinx.coroutines.Job {
         return viewModelScope.launch {
             val trimmedScan = scannedText.trim()
+            if (trimmedScan.isBlank()) {
+                onResult(false, "Unrecognized QR code")
+                return@launch
+            }
             val trustData = TrustQrUtils.parseAndVerifyTrustPayload(trimmedScan)
             if (trustData != null && trustData.isValidSignature) {
                 repository.toggleFollow(trustData.authorId, true)
@@ -168,30 +172,10 @@ class IdentityViewModel(
                     repository.upsertFriendProfile(trustData.authorId, cleanFriendName)
                 }
                 onResult(true, "Added ${cleanFriendName ?: "Friend"} as verified friend!")
-            } else if (trustData != null && trimmedScan.startsWith("mysocial://trust?")) {
+            } else if (trimmedScan.startsWith("mysocial://trust?")) {
                 onResult(false, "Invalid or tampered QR signature")
-            } else if (trustData != null) {
-                repository.toggleFollow(trustData.authorId, true)
-                val cleanFriendName = trustData.displayName.takeIf { it.isNotBlank() && it != "User" && it != "MeshPeer" }
-                if (cleanFriendName != null) {
-                    repository.upsertFriendProfile(trustData.authorId, cleanFriendName)
-                }
-                onResult(true, "Added ${cleanFriendName ?: "Friend"} as friend")
             } else {
-                val raw = trimmedScan
-                val id = if (raw.contains("authorId=")) {
-                    raw.substringAfter("authorId=").substringBefore("&")
-                } else if (raw.isNotBlank()) {
-                    raw
-                } else null
-
-                if (!id.isNullOrBlank()) {
-                    val cleanId = if (!id.startsWith("@")) "@$id" else id
-                    repository.toggleFollow(cleanId, true)
-                    onResult(true, "Added $cleanId as friend")
-                } else {
-                    onResult(false, "Unrecognized QR code")
-                }
+                onResult(false, "Invalid QR code. Please scan a valid signed trust QR.")
             }
         }
     }

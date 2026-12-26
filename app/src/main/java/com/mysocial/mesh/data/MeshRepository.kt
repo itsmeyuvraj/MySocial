@@ -39,6 +39,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class DatabaseStats(
     val totalEntries: Int,
@@ -648,25 +650,28 @@ class MeshRepository(
         }
     }
 
+    private val reactionMutex = kotlinx.coroutines.sync.Mutex()
+
     /**
      * Toggles an emoji reaction on a post or comment:
      * publishes active=true to like, or active=false to unlike (synced across mesh peers).
      */
-    suspend fun reactToPost(targetHash: String, emoji: String = "❤️"): Result<LogEntry> {
-        val alreadyReacted = db.reactionDao().hasUserReacted(targetHash, cryptoManager.authorId, emoji) > 0
-        val nextActive = !alreadyReacted
-        val payload = ReactionPayload(
-            targetHash = targetHash,
-            emoji = emoji,
-            active = nextActive
-        ).toJson()
-        return syncEngine.createAndPublishLocalEntry(ContentType.REACTION, payload).also {
-            if (it.isSuccess) {
-                logActivity(if (nextActive) "Reacted $emoji to post" else "Removed reaction from post")
-                onContentPublished?.invoke()
+    suspend fun reactToPost(targetHash: String, emoji: String = "❤️"): Result<LogEntry> =
+        reactionMutex.withLock {
+            val alreadyReacted = db.reactionDao().hasUserReacted(targetHash, cryptoManager.authorId, emoji) > 0
+            val nextActive = !alreadyReacted
+            val payload = ReactionPayload(
+                targetHash = targetHash,
+                emoji = emoji,
+                active = nextActive
+            ).toJson()
+            syncEngine.createAndPublishLocalEntry(ContentType.REACTION, payload).also {
+                if (it.isSuccess) {
+                    logActivity(if (nextActive) "Reacted $emoji to post" else "Removed reaction from post")
+                    onContentPublished?.invoke()
+                }
             }
         }
-    }
 
     /**
      * Updates local profile (displayName, bio, avatarSeed) and publishes PROFILE LogEntry.

@@ -65,7 +65,7 @@ class FriendAdditionSecurityTest {
     }
 
     @Test
-    fun testQrScan_withUrlPayload() = runBlocking {
+    fun testQrScan_withUnsignedFollowUrlRejected() = runBlocking {
         val deferred = CompletableDeferred<Pair<Boolean, String>>()
 
         val job = identityViewModel.processScannedQr("mysocial://follow?authorId=@alice1234&name=Alice") { success, msg ->
@@ -74,15 +74,15 @@ class FriendAdditionSecurityTest {
         job.join()
 
         val (callbackSuccess, callbackMsg) = deferred.await()
-        assertTrue(callbackSuccess)
-        assertTrue(callbackMsg.contains("Alice") || callbackMsg.contains("@alice1234"))
+        assertFalse("Unsigned mysocial://follow? link must be rejected", callbackSuccess)
+        assertTrue("Expected invalid QR message, got: $callbackMsg", callbackMsg.contains("Invalid"))
 
-        val followed = repository.observeFollowedAuthorIds().filter { it.contains("@alice1234") }.first()
-        assertTrue(followed.contains("@alice1234"))
+        val followed = repository.observeFollowedAuthorIds().first()
+        assertFalse("Unsigned author must not be followed", followed.contains("@alice1234"))
     }
 
     @Test
-    fun testQrScan_withManualFriendCode() = runBlocking {
+    fun testQrScan_withManualFriendCodeRejected() = runBlocking {
         val deferred = CompletableDeferred<Pair<Boolean, String>>()
 
         val job = identityViewModel.processScannedQr("bob5678") { success, msg ->
@@ -91,11 +91,36 @@ class FriendAdditionSecurityTest {
         job.join()
 
         val (callbackSuccess, callbackMsg) = deferred.await()
-        assertTrue(callbackSuccess)
-        assertEquals("Added @bob5678 as friend", callbackMsg)
+        assertFalse("Raw manual friend code must be rejected", callbackSuccess)
+        assertTrue("Expected invalid QR message, got: $callbackMsg", callbackMsg.contains("Invalid"))
 
-        val followed = repository.observeFollowedAuthorIds().filter { it.contains("@bob5678") }.first()
-        assertTrue(followed.contains("@bob5678"))
+        val followed = repository.observeFollowedAuthorIds().first()
+        assertFalse("Raw friend code must not be followed", followed.contains("@bob5678"))
+    }
+
+    @Test
+    fun testQrScan_withValidSignedTrustQrSucceeds() = runBlocking {
+        val peerCrypto = CryptoManager.createInMemory(seed = ByteArray(32) { 77 })
+        val validQr = com.mysocial.mesh.utils.TrustQrUtils.createTrustPayload(
+            authorId = peerCrypto.authorId,
+            displayName = "Alice",
+            crypto = peerCrypto
+        )
+
+        val deferred = CompletableDeferred<Pair<Boolean, String>>()
+        val job = identityViewModel.processScannedQr(validQr) { success, msg ->
+            deferred.complete(Pair(success, msg))
+        }
+        job.join()
+
+        val (callbackSuccess, msg) = deferred.await()
+        assertTrue("Valid signed trust QR must succeed, got: $msg", callbackSuccess)
+        assertTrue("Expected verified friend message, got: $msg", msg.contains("verified friend"))
+
+        val followed = repository.observeFollowedAuthorIds().filter { it.contains(peerCrypto.authorId) }.first()
+        assertTrue("Valid signed peer must be followed", followed.contains(peerCrypto.authorId))
+        val isVerified = repository.isVerifiedInPerson(peerCrypto.authorId)
+        assertTrue("Valid signed peer must be marked verified", isVerified)
     }
 
     @Test

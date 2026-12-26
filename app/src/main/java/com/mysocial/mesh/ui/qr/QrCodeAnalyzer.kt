@@ -28,11 +28,13 @@ class QrCodeAnalyzer(
         )
     }
 
-    private var hasFoundCode = false
+    @Volatile
+    private var lastScanTimestampMs: Long = 0L
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
-        if (hasFoundCode) {
+        val now = System.currentTimeMillis()
+        if (now - lastScanTimestampMs < 2000L) {
             imageProxy.close()
             return
         }
@@ -59,8 +61,8 @@ class QrCodeAnalyzer(
                 decodedText = decodeFrame(rotatedBytes, height, width, height)
             }
 
-            if (decodedText != null && !hasFoundCode) {
-                hasFoundCode = true
+            if (decodedText != null) {
+                lastScanTimestampMs = System.currentTimeMillis()
                 onQrCodeScanned(decodedText)
             }
         }

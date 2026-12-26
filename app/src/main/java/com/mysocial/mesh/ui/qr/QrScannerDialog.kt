@@ -147,7 +147,9 @@ fun QrScannerDialog(
                                     it.setAnalyzer(
                                         cameraExecutor,
                                         QrCodeAnalyzer { resultText ->
-                                            onQrScanned(resultText)
+                                            ContextCompat.getMainExecutor(ctx).execute {
+                                                onQrScanned(resultText)
+                                            }
                                         }
                                     )
                                 }
@@ -369,7 +371,7 @@ fun QrScannerDialog(
                 ) {
                     Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Enter Friend Code Manually", fontSize = 13.sp)
+                    Text("Enter Signed Trust Link", fontSize = 13.sp)
                 }
             }
         }
@@ -379,11 +381,11 @@ fun QrScannerDialog(
             AlertDialog(
                 onDismissRequest = { showManualInputDialog = false },
                 containerColor = FbSurface,
-                title = { Text("Enter Friend Code", color = FbTextPrimary, fontWeight = FontWeight.Bold) },
+                title = { Text("Enter Trust QR Link", color = FbTextPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Column {
                         Text(
-                            text = "Paste your friend's account ID or invite link:",
+                            text = "Paste a friend's signed trust QR link:",
                             color = FbTextSecondary,
                             fontSize = 13.sp
                         )
@@ -391,7 +393,7 @@ fun QrScannerDialog(
                         OutlinedTextField(
                             value = manualInputText,
                             onValueChange = { manualInputText = it },
-                            placeholder = { Text("e.g. @ab12cd... or mysocial://follow?authorId=...") },
+                            placeholder = { Text("mysocial://trust?...") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -415,7 +417,7 @@ fun QrScannerDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = FacebookBlue),
                         enabled = manualInputText.isNotBlank()
                     ) {
-                        Text("Connect")
+                        Text("Verify & Follow")
                     }
                 },
                 dismissButton = {
