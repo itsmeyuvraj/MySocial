@@ -117,7 +117,8 @@ data class ReplyPayload(
 data class ReactionPayload(
     val targetHash: String,
     val emoji: String = "❤️",
-    val pollOptionIndex: Int? = null
+    val pollOptionIndex: Int? = null,
+    val active: Boolean = true
 ) {
     fun toJson(): String = CanonicalJson.encodeToString(this)
 

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +72,7 @@ import com.mysocial.mesh.ui.theme.FacebookBlueLight
 import com.mysocial.mesh.ui.theme.FbBackground
 import com.mysocial.mesh.ui.theme.FbBorder
 import com.mysocial.mesh.ui.theme.FbDivider
+import com.mysocial.mesh.ui.theme.FbRed
 import com.mysocial.mesh.ui.theme.FbSurface
 import com.mysocial.mesh.ui.theme.FbTextPrimary
 import com.mysocial.mesh.ui.theme.FbTextSecondary
@@ -90,10 +93,13 @@ fun PostCommentsSheet(
     currentAuthorId: String,
     onlineAuthorIds: Set<String>,
     followedAuthorIds: Set<String> = emptySet(),
+    likedPostHashes: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSendComment: (text: String) -> Unit,
     onLikePost: (() -> Unit)? = null,
     onLikeComment: ((commentHash: String) -> Unit)? = null,
+    onEditComment: ((commentHash: String, newText: String) -> Unit)? = null,
+    onDeleteComment: ((commentHash: String) -> Unit)? = null,
     onReportComment: ((commentHash: String, authorId: String) -> Unit)? = null,
     onBlockAuthor: ((authorId: String) -> Unit)? = null,
     autoFocus: Boolean = false,
@@ -107,6 +113,9 @@ fun PostCommentsSheet(
 
     var commentText by remember { mutableStateOf("") }
     var reportTargetComment by remember { mutableStateOf<PostWithAuthor?>(null) }
+    var editTargetComment by remember { mutableStateOf<PostWithAuthor?>(null) }
+    var editedCommentText by remember { mutableStateOf("") }
+    var deleteTargetComment by remember { mutableStateOf<PostWithAuthor?>(null) }
     val post = postWithAuthor.post
     val postAuthor = postWithAuthor.authorProfile?.displayName ?: "Neighbor"
 
@@ -259,10 +268,21 @@ fun PostCommentsSheet(
                             isOnline = onlineAuthorIds.contains(commentItem.post.authorId) || commentItem.post.authorId == currentAuthorId,
                             isFriend = commentItem.post.authorId != currentAuthorId && followedAuthorIds.contains(commentItem.post.authorId),
                             isMyComment = commentItem.post.authorId == currentAuthorId,
+                            isLiked = commentItem.post.entryHash in likedPostHashes,
                             onLike = { onLikeComment?.invoke(commentItem.post.entryHash) },
+                            onEdit = if (onEditComment != null) {
+                                {
+                                    editedCommentText = commentItem.post.text
+                                    editTargetComment = commentItem
+                                }
+                            } else null,
+                            onDelete = if (onDeleteComment != null) {
+                                { deleteTargetComment = commentItem }
+                            } else null,
                             onReport = if (onReportComment != null) {
                                 { reportTargetComment = commentItem }
-                            } else null
+                            } else null,
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -383,6 +403,97 @@ fun PostCommentsSheet(
             }
         )
     }
+
+    editTargetComment?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editTargetComment = null },
+            containerColor = FbSurface,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "Edit Comment",
+                    color = FbTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = editedCommentText,
+                    onValueChange = { editedCommentText = it },
+                    placeholder = { Text("Update your comment...", color = FbTextTertiary) },
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = FbTextPrimary,
+                        unfocusedTextColor = FbTextPrimary,
+                        focusedBorderColor = FacebookBlue,
+                        unfocusedBorderColor = FbBorder
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editedCommentText.trim().isNotBlank(),
+                    onClick = {
+                        val trimmed = editedCommentText.trim()
+                        val hash = target.post.entryHash
+                        editTargetComment = null
+                        if (trimmed != target.post.text) {
+                            onEditComment?.invoke(hash, trimmed)
+                            android.widget.Toast.makeText(context, "Comment updated", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Save", color = FacebookBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTargetComment = null }) {
+                    Text("Cancel", color = FbTextSecondary)
+                }
+            }
+        )
+    }
+
+    deleteTargetComment?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTargetComment = null },
+            containerColor = FbSurface,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "Delete Comment?",
+                    color = FbTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes your comment locally and syncs the deletion to nearby devices.",
+                    color = FbTextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val hash = target.post.entryHash
+                        deleteTargetComment = null
+                        onDeleteComment?.invoke(hash)
+                        android.widget.Toast.makeText(context, "Comment deleted", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Delete", color = FbRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetComment = null }) {
+                    Text("Cancel", color = FbTextSecondary)
+                }
+            }
+        )
+    }
 }
 
 /**
@@ -394,15 +505,18 @@ private fun CommentBubbleItem(
     isOnline: Boolean,
     isFriend: Boolean = false,
     isMyComment: Boolean = false,
+    isLiked: Boolean = false,
     onLike: () -> Unit,
-    onReport: (() -> Unit)? = null
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onReport: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val post = commentWithAuthor.post
     val author = commentWithAuthor.authorProfile?.displayName ?: "Neighbor"
-    var isLiked by remember { mutableStateOf(false) }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
     ) {
         AvatarView(
@@ -450,7 +564,7 @@ private fun CommentBubbleItem(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Meta row under bubble (Time, Like button, Like counter, Report)
+            // Meta row under bubble (Time, Like/Unlike, Edit/Delete for own comments, Report, Like counter)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -467,11 +581,28 @@ private fun CommentBubbleItem(
                     color = if (isLiked) FacebookBlue else FbTextSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable {
-                        isLiked = !isLiked
-                        onLike()
-                    }
+                    modifier = Modifier.clickable { onLike() }
                 )
+
+                if (isMyComment && onEdit != null) {
+                    Text(
+                        text = "Edit",
+                        color = FbTextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable { onEdit() }
+                    )
+                }
+
+                if (isMyComment && onDelete != null) {
+                    Text(
+                        text = "Delete",
+                        color = FbRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable { onDelete() }
+                    )
+                }
 
                 if (!isMyComment && onReport != null) {
                     Text(
@@ -482,8 +613,7 @@ private fun CommentBubbleItem(
                     )
                 }
 
-                if (post.likeCount > 0 || isLiked) {
-                    val count = if (isLiked) maxOf(post.likeCount, 1) else post.likeCount
+                if (post.likeCount > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Filled.ThumbUp,
@@ -493,7 +623,7 @@ private fun CommentBubbleItem(
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = "$count",
+                            text = "${post.likeCount}",
                             color = FbTextSecondary,
                             fontSize = 11.sp
                         )

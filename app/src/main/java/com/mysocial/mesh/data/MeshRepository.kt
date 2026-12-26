@@ -584,13 +584,27 @@ class MeshRepository(
                 onContentPublished?.invoke()
                 true
             } else {
+                val existing = db.postViewDao().getPost(entryHash)
                 db.postViewDao().deletePost(entryHash)
+                if (existing?.replyToHash != null) {
+                    db.postViewDao().decrementReplyCount(existing.replyToHash)
+                    if (existing.rootHash != null && existing.rootHash != existing.replyToHash) {
+                        db.postViewDao().decrementReplyCount(existing.rootHash)
+                    }
+                }
                 logActivity("Deleted post locally")
                 onContentPublished?.invoke()
                 true
             }
         } catch (e: Exception) {
+            val existing = db.postViewDao().getPost(entryHash)
             db.postViewDao().deletePost(entryHash)
+            if (existing?.replyToHash != null) {
+                db.postViewDao().decrementReplyCount(existing.replyToHash)
+                if (existing.rootHash != null && existing.rootHash != existing.replyToHash) {
+                    db.postViewDao().decrementReplyCount(existing.rootHash)
+                }
+            }
             onContentPublished?.invoke()
             false
         }
@@ -635,22 +649,20 @@ class MeshRepository(
     }
 
     /**
-     * Adds an emoji reaction to a post, incrementing likeCount.
-     * Checks if the user has already reacted to prevent duplicate log entries.
+     * Toggles an emoji reaction on a post or comment:
+     * publishes active=true to like, or active=false to unlike (synced across mesh peers).
      */
     suspend fun reactToPost(targetHash: String, emoji: String = "❤️"): Result<LogEntry> {
-        // Guard: prevent duplicate reactions from creating wasteful log entries
-        val alreadyReacted = db.reactionDao().hasUserReacted(targetHash, cryptoManager.authorId, emoji)
-        if (alreadyReacted > 0) {
-            return Result.failure(IllegalStateException("Already liked"))
-        }
+        val alreadyReacted = db.reactionDao().hasUserReacted(targetHash, cryptoManager.authorId, emoji) > 0
+        val nextActive = !alreadyReacted
         val payload = ReactionPayload(
             targetHash = targetHash,
-            emoji = emoji
+            emoji = emoji,
+            active = nextActive
         ).toJson()
         return syncEngine.createAndPublishLocalEntry(ContentType.REACTION, payload).also {
             if (it.isSuccess) {
-                logActivity("Reacted $emoji to post")
+                logActivity(if (nextActive) "Reacted $emoji to post" else "Removed reaction from post")
                 onContentPublished?.invoke()
             }
         }

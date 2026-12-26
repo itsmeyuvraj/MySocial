@@ -98,6 +98,19 @@ fun StoryCarouselView(
     onStoryClick: (List<StoryEntity>, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val db = remember(context) { MeshDatabase.getInstance(context) }
+    val allProfiles by db.profileDao().observeAllProfiles().collectAsState(initial = emptyList())
+    val profilesByAuthor = remember(allProfiles) {
+        buildMap {
+            for (profile in allProfiles) {
+                put(profile.authorId, profile)
+                put(profile.authorId.lowercase(), profile)
+            }
+        }
+    }
+    val myProfile = profilesByAuthor[myAuthorId] ?: profilesByAuthor[myAuthorId.lowercase()]
+
     // Group stories by authorId
     val groupedByAuthor = remember(stories) {
         stories.groupBy { it.authorId }
@@ -175,8 +188,10 @@ fun StoryCarouselView(
                         ) {
                             AvatarView(
                                 seed = myAuthorId,
-                                displayName = "You",
-                                size = if (myBorder != null) 56.dp else 62.dp
+                                displayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: "You",
+                                size = if (myBorder != null) 56.dp else 62.dp,
+                                avatarBlobHash = myProfile?.avatarBlobHash,
+                                avatarMicroPreviewBase64 = myProfile?.avatarMicroPreviewBase64
                             )
                         }
 
@@ -229,6 +244,7 @@ fun StoryCarouselView(
             items(otherAuthors, key = { it.key }) { (authorId, authorStories) ->
                 val allViewed = authorStories.all { it.isViewed }
                 val latestStory = authorStories.last()
+                val authorProfile = profilesByAuthor[authorId] ?: profilesByAuthor[authorId.lowercase()]
                 val storyBorder = if (allViewed) {
                     Brush.linearGradient(listOf(FbBorder, FbBorder))
                 } else {
@@ -254,13 +270,15 @@ fun StoryCarouselView(
                     ) {
                         AvatarView(
                             seed = authorId,
-                            displayName = latestStory.authorDisplayName,
-                            size = 56.dp
+                            displayName = authorProfile?.displayName?.takeIf { it.isNotBlank() } ?: latestStory.authorDisplayName,
+                            size = 56.dp,
+                            avatarBlobHash = authorProfile?.avatarBlobHash,
+                            avatarMicroPreviewBase64 = authorProfile?.avatarMicroPreviewBase64
                         )
                     }
                     Spacer(modifier = Modifier.height(5.dp))
                     Text(
-                        text = latestStory.authorDisplayName,
+                        text = authorProfile?.displayName?.takeIf { it.isNotBlank() } ?: latestStory.authorDisplayName,
                         fontSize = 11.5.sp,
                         fontWeight = if (allViewed) FontWeight.Normal else FontWeight.Medium,
                         color = FbTextPrimary,
@@ -297,9 +315,20 @@ fun FullscreenStoryViewerDialog(
     // Load media blob if story has a photo
     val storyBlobHash = currentStory.mediaBlobHash
     val db = remember(context) { MeshDatabase.getInstance(context) }
+    val authorProfile by db.profileDao().observeProfile(currentStory.authorId).collectAsState(initial = null)
     val manifest by if (storyBlobHash != null) {
         db.blobDao().observeManifest(storyBlobHash).collectAsState(initial = null)
     } else remember { mutableStateOf(null) }
+
+    val avatarBlobHash = authorProfile?.avatarBlobHash
+    LaunchedEffect(avatarBlobHash) {
+        if (!avatarBlobHash.isNullOrBlank() && MediaProcessor.isValidBlobHash(avatarBlobHash)) {
+            val file = MediaProcessor.getBlobFile(context, avatarBlobHash)
+            if (!file.exists() || file.length() == 0L) {
+                db.onBlobDiscovered?.invoke(avatarBlobHash)
+            }
+        }
+    }
 
     val isComplete = manifest?.isComplete == true
     val localFile = remember(manifest?.localFilePath, isComplete, storyBlobHash) {
@@ -482,13 +511,15 @@ fun FullscreenStoryViewerDialog(
                 ) {
                     AvatarView(
                         seed = currentStory.authorId,
-                        displayName = currentStory.authorDisplayName,
-                        size = 36.dp
+                        displayName = authorProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentStory.authorDisplayName,
+                        size = 36.dp,
+                        avatarBlobHash = authorProfile?.avatarBlobHash,
+                        avatarMicroPreviewBase64 = authorProfile?.avatarMicroPreviewBase64
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentStory.authorDisplayName,
+                            text = authorProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentStory.authorDisplayName,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp

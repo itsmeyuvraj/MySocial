@@ -574,6 +574,7 @@ fun IdentityScreen(
                 currentAuthorId = authorId,
                 onlineAuthorIds = emptySet(),
                 followedAuthorIds = followedAuthorIds,
+                likedPostHashes = likedPostHashes,
                 autoFocus = autoFocusCommentInput,
                 onDismiss = {
                     selectedPostForComments = null
@@ -592,6 +593,12 @@ fun IdentityScreen(
                 },
                 onLikeComment = { commentHash ->
                     viewModel.reactToPost(commentHash)
+                },
+                onEditComment = { commentHash, newText ->
+                    viewModel.editPost(commentHash, newText)
+                },
+                onDeleteComment = { commentHash ->
+                    viewModel.deletePost(commentHash)
                 }
             )
         }

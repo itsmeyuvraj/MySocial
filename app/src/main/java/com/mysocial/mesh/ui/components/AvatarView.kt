@@ -74,7 +74,7 @@ object AvatarCache {
     }
 
     fun updateProfiles(profiles: List<ProfileViewEntity>) {
-        val next = HashMap<String, AvatarMeta>(profiles.size)
+        val next = HashMap<String, AvatarMeta>(profiles.size * 2)
         for (p in profiles) {
             if (!p.avatarBlobHash.isNullOrBlank() || !p.avatarMicroPreviewBase64.isNullOrBlank()) {
                 val meta = AvatarMeta(
@@ -82,8 +82,10 @@ object AvatarCache {
                     microPreviewBase64 = p.avatarMicroPreviewBase64
                 )
                 next[p.authorId] = meta
+                next[p.authorId.lowercase()] = meta
                 if (p.avatarSeed.isNotBlank() && p.avatarSeed != p.authorId) {
                     next[p.avatarSeed] = meta
+                    next[p.avatarSeed.lowercase()] = meta
                 }
             }
         }
@@ -113,8 +115,8 @@ object AvatarCache {
             val cacheKey = "blob:$hash"
             bitmapCache.get(cacheKey)?.let { return it }
 
-            val dir = blobsDir ?: fallbackBlobsDir
-            if (dir != null) {
+            val candidateDirs = listOfNotNull(blobsDir, fallbackBlobsDir).distinctBy { it.absolutePath }
+            for (dir in candidateDirs) {
                 val file = File(dir, "$hash.blob")
                 if (file.exists() && file.length() > 0L) {
                     val canonicalDir = try { dir.canonicalPath + File.separator } catch (_: Exception) { null }
@@ -171,7 +173,7 @@ fun AvatarView(
     val effectiveMeta = if (!avatarBlobHash.isNullOrBlank() || !avatarMicroPreviewBase64.isNullOrBlank()) {
         AvatarMeta(avatarBlobHash, avatarMicroPreviewBase64)
     } else {
-        avatarMap[seed]
+        avatarMap[seed] ?: avatarMap[seed.lowercase()]
     }
 
     val avatarBitmap = remember(effectiveMeta, revision) {

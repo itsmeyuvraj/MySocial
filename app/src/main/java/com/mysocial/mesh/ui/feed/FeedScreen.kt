@@ -421,6 +421,7 @@ fun FeedScreen(
                 currentAuthorId = viewModel.currentAuthorId,
                 onlineAuthorIds = onlineAuthorIds,
                 followedAuthorIds = followedAuthorIds,
+                likedPostHashes = likedPostHashes,
                 autoFocus = autoFocusCommentInput,
                 onDismiss = {
                     selectedPostForComments = null
@@ -439,6 +440,12 @@ fun FeedScreen(
                 },
                 onLikeComment = { commentHash ->
                     viewModel.likePost(commentHash)
+                },
+                onEditComment = { commentHash, newText ->
+                    viewModel.editPost(commentHash, newText)
+                },
+                onDeleteComment = { commentHash ->
+                    viewModel.deletePost(commentHash)
                 },
                 onReportComment = { commentHash, authorId ->
                     viewModel.reportPost(commentHash, authorId = authorId)

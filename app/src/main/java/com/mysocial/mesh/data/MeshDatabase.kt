@@ -180,8 +180,14 @@ interface PostViewDao {
     @Query("UPDATE posts_view SET likeCount = likeCount + 1 WHERE entryHash = :targetHash")
     suspend fun incrementLikeCount(targetHash: String)
 
+    @Query("UPDATE posts_view SET likeCount = CASE WHEN likeCount > 0 THEN likeCount - 1 ELSE 0 END WHERE entryHash = :targetHash")
+    suspend fun decrementLikeCount(targetHash: String)
+
     @Query("UPDATE posts_view SET replyCount = replyCount + 1 WHERE entryHash = :parentHash")
     suspend fun incrementReplyCount(parentHash: String)
+
+    @Query("UPDATE posts_view SET replyCount = CASE WHEN replyCount > 0 THEN replyCount - 1 ELSE 0 END WHERE entryHash = :parentHash")
+    suspend fun decrementReplyCount(parentHash: String)
 
     @Transaction
     @Query("""
@@ -255,6 +261,9 @@ interface PostViewDao {
 interface ReactionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertReaction(reaction: ReactionEntity): Long
+
+    @Query("DELETE FROM reactions_view WHERE targetHash = :targetHash AND authorId = :authorId AND emoji = :emoji AND pollOptionIndex IS NULL")
+    suspend fun deleteReaction(targetHash: String, authorId: String, emoji: String): Int
 
     @Query("SELECT COUNT(*) FROM reactions_view WHERE targetHash = :targetHash AND authorId = :authorId AND emoji = :emoji")
     suspend fun hasUserReacted(targetHash: String, authorId: String, emoji: String): Int
@@ -772,22 +781,29 @@ object LogProjector {
 
             ContentType.REACTION -> {
                 val payload = ReactionPayload.fromJson(entry.contentJson)
-                if (payload.pollOptionIndex != null) {
-                    db.reactionDao().deleteExistingPollVote(payload.targetHash, entry.authorId)
-                }
-                val emojiValue = if (payload.pollOptionIndex != null) "poll:${payload.pollOptionIndex}" else payload.emoji
-                val insertedRow = db.reactionDao().insertReaction(
-                    ReactionEntity(
-                        targetHash = payload.targetHash,
-                        authorId = entry.authorId,
-                        emoji = emojiValue,
-                        timestamp = entry.timestamp,
-                        pollOptionIndex = payload.pollOptionIndex
+                if (payload.pollOptionIndex == null && !payload.active) {
+                    val deletedRows = db.reactionDao().deleteReaction(payload.targetHash, entry.authorId, payload.emoji)
+                    if (deletedRows > 0) {
+                        db.postViewDao().decrementLikeCount(payload.targetHash)
+                    }
+                } else {
+                    if (payload.pollOptionIndex != null) {
+                        db.reactionDao().deleteExistingPollVote(payload.targetHash, entry.authorId)
+                    }
+                    val emojiValue = if (payload.pollOptionIndex != null) "poll:${payload.pollOptionIndex}" else payload.emoji
+                    val insertedRow = db.reactionDao().insertReaction(
+                        ReactionEntity(
+                            targetHash = payload.targetHash,
+                            authorId = entry.authorId,
+                            emoji = emojiValue,
+                            timestamp = entry.timestamp,
+                            pollOptionIndex = payload.pollOptionIndex
+                        )
                     )
-                )
-                // Only increment likeCount if this reaction was newly inserted and not a poll vote
-                if (insertedRow != -1L && payload.pollOptionIndex == null) {
-                    db.postViewDao().incrementLikeCount(payload.targetHash)
+                    // Only increment likeCount if this reaction was newly inserted and not a poll vote
+                    if (insertedRow != -1L && payload.pollOptionIndex == null) {
+                        db.postViewDao().incrementLikeCount(payload.targetHash)
+                    }
                 }
             }
 
@@ -818,6 +834,12 @@ object LogProjector {
                 val post = db.postViewDao().getPost(payload.targetHash)
                 if (post != null && post.authorId == entry.authorId) {
                     db.postViewDao().deletePost(payload.targetHash)
+                    if (post.replyToHash != null) {
+                        db.postViewDao().decrementReplyCount(post.replyToHash)
+                        if (post.rootHash != null && post.rootHash != post.replyToHash) {
+                            db.postViewDao().decrementReplyCount(post.rootHash)
+                        }
+                    }
                 }
             }
 
