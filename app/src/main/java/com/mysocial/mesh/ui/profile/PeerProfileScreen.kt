@@ -46,8 +46,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +65,7 @@ import com.mysocial.mesh.protocol.TransportType
 import com.mysocial.mesh.ui.components.AvatarView
 import com.mysocial.mesh.ui.components.PostCard
 import com.mysocial.mesh.ui.components.VerifiedBadge
+import com.mysocial.mesh.ui.qr.QrScannerDialog
 import com.mysocial.mesh.ui.theme.FacebookBlue
 import com.mysocial.mesh.ui.theme.FacebookBlueLight
 import com.mysocial.mesh.ui.theme.FbBackground
@@ -75,6 +78,7 @@ import com.mysocial.mesh.ui.theme.FbSurfaceElevated
 import com.mysocial.mesh.ui.theme.FbTextPrimary
 import com.mysocial.mesh.ui.theme.FbTextSecondary
 import com.mysocial.mesh.ui.theme.FbTextTertiary
+import com.mysocial.mesh.utils.TrustQrUtils
 import com.mysocial.mesh.utils.toFormattedBbid
 import kotlinx.coroutines.launch
 
@@ -105,6 +109,7 @@ fun PeerProfileScreen(
 
     val resolvedName = profile?.displayName?.takeIf { it.isNotBlank() } ?: peerDisplayName.ifBlank { "Neighbor" }
     val bio = profile?.bio?.takeIf { it.isNotBlank() } ?: "Active neighbor on the local mesh network."
+    var showQrScanner by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -185,7 +190,9 @@ fun PeerProfileScreen(
                                         seed = peerAuthorId,
                                         displayName = resolvedName,
                                         size = 72.dp,
-                                        showOnlineBadge = isNearby
+                                        showOnlineBadge = isNearby,
+                                        avatarBlobHash = profile?.avatarBlobHash,
+                                        avatarMicroPreviewBase64 = profile?.avatarMicroPreviewBase64
                                     )
                                 }
                             }
@@ -321,7 +328,7 @@ fun PeerProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // Follow / Following Button
+                            // Following (Unfollow) OR Strict Scan QR to Follow Button
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -334,21 +341,43 @@ fun PeerProfileScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        coroutineScope.launch {
-                                            val newFollowing = !isFriend
-                                            repository.toggleFollow(peerAuthorId, following = newFollowing)
-                                            val msg = if (newFollowing) "Following $resolvedName" else "Unfollowed $resolvedName"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        if (isFriend) {
+                                            coroutineScope.launch {
+                                                repository.toggleFollow(peerAuthorId, following = false)
+                                                Toast.makeText(context, "Unfollowed $resolvedName", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            showQrScanner = true
                                         }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = if (isFriend) "Following" else "Follow",
-                                    color = if (isFriend) FbTextPrimary else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                if (isFriend) {
+                                    Text(
+                                        text = "Following",
+                                        color = FbTextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.QrCodeScanner,
+                                            contentDescription = "Scan QR to follow",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Scan QR",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
 
                             // Message Button
@@ -476,6 +505,48 @@ fun PeerProfileScreen(
                     }
                 }
             }
+        }
+
+        if (showQrScanner) {
+            QrScannerDialog(
+                onDismiss = { showQrScanner = false },
+                onQrScanned = { scannedText ->
+                    val trimmed = scannedText.trim()
+                    val trustData = TrustQrUtils.parseAndVerifyTrustPayload(trimmed)
+                    when {
+                        trustData == null || !trustData.isValidSignature -> {
+                            Toast.makeText(
+                                context,
+                                "Invalid or unverified QR code. Scan $resolvedName's trust QR.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        !trustData.authorId.equals(peerAuthorId, ignoreCase = true) -> {
+                            Toast.makeText(
+                                context,
+                                "This QR doesn't belong to $resolvedName.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        else -> {
+                            showQrScanner = false
+                            coroutineScope.launch {
+                                repository.toggleFollow(peerAuthorId, true)
+                                repository.setVerifiedInPerson(peerAuthorId, true)
+                                val cleanName = trustData.displayName.takeIf { it.isNotBlank() && it != "User" && it != "MeshPeer" }
+                                if (cleanName != null) {
+                                    repository.upsertFriendProfile(peerAuthorId, cleanName)
+                                }
+                                Toast.makeText(
+                                    context,
+                                    "Verified & following ${cleanName ?: resolvedName}!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }
+            )
         }
     }
 }

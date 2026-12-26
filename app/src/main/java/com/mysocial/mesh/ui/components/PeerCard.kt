@@ -182,21 +182,6 @@ fun PeerCard(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                    } else if (onToggleFriend != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FacebookBlue)
-                                .clickable { onToggleFriend() }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Follow",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
                     }
 
                     if (onMessageClick != null) {
