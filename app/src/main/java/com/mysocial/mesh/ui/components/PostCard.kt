@@ -306,7 +306,8 @@ fun PostCard(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isFriend || postWithAuthor.isAuthorVerifiedInPerson) {
                             VerifiedBadge(size = 14.dp)
@@ -319,10 +320,12 @@ fun PostCard(
                         Text(
                             text = relativeTime,
                             color = FbTextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         if (showHopBadges && post.hopCount > 1) {
-                            Text(text = "•", color = FbTextTertiary, fontSize = 10.sp)
+                            Spacer(modifier = Modifier.width(2.dp))
                             HopBadge(hopCount = post.hopCount, transportSource = post.transportSource)
                         }
                     }

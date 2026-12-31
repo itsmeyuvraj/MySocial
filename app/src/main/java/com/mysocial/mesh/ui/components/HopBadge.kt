@@ -1,13 +1,13 @@
 package com.mysocial.mesh.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material3.Icon
@@ -16,6 +16,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,32 +32,36 @@ fun HopBadge(
 ) {
     if (hopCount <= 1) return
 
-    val label = if (hopCount == 2) "⚡ Passed through 2 phones" else "⚡ Passed through $hopCount phones"
+    val label = "$hopCount hops"
     val bgColor = BadgeNearbyBg
     val textColor = BadgeNearbyText
-    val icon = Icons.Filled.Bolt
 
-    Box(
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Passed through $hopCount phones"
+            }
+            .clip(CircleShape)
             .background(bgColor)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .border(0.75.dp, textColor.copy(alpha = 0.22f), CircleShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = textColor,
-                modifier = Modifier.size(11.dp)
-            )
-            Spacer(modifier = Modifier.width(3.dp))
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
+        Icon(
+            imageVector = Icons.Filled.Bolt,
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier.size(10.dp)
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
-

@@ -227,14 +227,7 @@ fun AppearanceScreen(
                                 )
                             }
                             if (showHopBadges) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(FacebookBlueLight)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("⚡ 1 hop", color = FacebookBlue, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                }
+                                com.mysocial.mesh.ui.components.HopBadge(hopCount = 2)
                             }
                         }
                     }
