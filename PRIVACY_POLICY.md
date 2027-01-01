@@ -1,9 +1,9 @@
 # Privacy Policy for MySocial
 
-**Effective Date:** November 8, 2026  
-**Application:** MySocial — Decentralized Offline Mesh Social Network  
+**Effective Date:** January 1, 2027  
+**Application:** MySocial (`com.yuvraj.social.mysocial`) — Decentralized Offline Mesh Social Network  
 **Developer:** Yuvraj Poudyal  
-**Repository:** [github.com/itsmeyuvraj/MySocial](https://github.com/itsmeyuvraj/MySocial)
+**Repository & Contact:** [github.com/itsmeyuvraj/MySocial](https://github.com/itsmeyuvraj/MySocial)
 
 ---
 
@@ -34,11 +34,12 @@ All data created or received by MySocial resides strictly on your physical Andro
    - 1-on-1 private messages between verified friends are end-to-end encrypted (E2EE) using ephemeral X25519 Diffie-Hellman key exchange and authenticated AES-256-GCM encryption.
    - Intermediate "data mule" peers relaying encrypted packets have zero knowledge of message contents, sender identifiers, or recipients.
 
-4. **Hardware Radio Usage:**
-   - **Bluetooth & Nearby Devices:** Used strictly to discover and establish short-range peer-to-peer data links with nearby phones. MySocial uses the `neverForLocation` flag on Android 12+ and never records your physical GPS coordinates.
-   - **Wi-Fi & Wi-Fi Aware:** Used strictly for local TCP socket synchronization across nearby peers.
-   - **Microphone:** Used strictly when you hold the Push-to-Talk (PTT) Walkie-Talkie button or record a voice note in direct chat. Audio is never recorded in the background.
-   - **Camera:** Used strictly when you scan a friend's in-person Web of Trust QR code or capture a photo post.
+4. **Hardware Radio, Sensor & Optional Location Usage:**
+   - **Bluetooth & Nearby Wi-Fi Devices:** Used strictly to discover and establish short-range peer-to-peer data links with nearby phones. On Android 12+ (`BLUETOOTH_SCAN`) and Android 13+ (`NEARBY_WIFI_DEVICES`), MySocial declares `neverForLocation` and does not derive physical location from radio scans.
+   - **Location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`):** Optional and user-triggered. Used only when you choose to attach coordinates/location names to a post or SOS emergency alert (stored locally and shared only with nearby mesh peers you broadcast to), and when required by Android 11 and below for BLE discovery. MySocial never tracks your location in the background and never sends location data to developer servers.
+   - **Wi-Fi & Wi-Fi Aware:** Used strictly for local TCP/mDNS socket synchronization across nearby peers.
+   - **Microphone:** Used strictly while you hold the Push-to-Talk (PTT) Walkie-Talkie button, participate in an active P2P voice call, or record a voice note in direct chat. Audio is never recorded passively or in the background.
+   - **Camera:** Used strictly when you scan a friend's in-person QR code or capture a photo post.
 
 ---
 
@@ -66,7 +67,7 @@ MySocial does not sell, trade, rent, or transfer any user data to any external p
 
 ## 6. Contact
 
-For technical questions, open-source audit, or vulnerability reports:
-* **GitHub Issues:** [github.com/itsmeyuvraj/MySocial/issues](https://github.com/itsmeyuvraj/MySocial/issues)
-* **Lead Developer:** Yuvraj Poudyal
+For privacy questions, support requests, open-source audits, or vulnerability reports:
+* **GitHub Issues / Support:** [github.com/itsmeyuvraj/MySocial/issues](https://github.com/itsmeyuvraj/MySocial/issues)
+* **Developer Profile:** [github.com/itsmeyuvraj](https://github.com/itsmeyuvraj) (Yuvraj Poudyal)
 

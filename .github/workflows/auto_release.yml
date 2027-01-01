@@ -59,6 +59,22 @@ jobs:
           echo "ver_name=$VER_NAME" >> $GITHUB_OUTPUT
           echo "tag_name=v$VER_NAME" >> $GITHUB_OUTPUT
 
+      - name: Configure Release Signing (if GitHub Secrets set)
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/mysocial-release.jks"
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$RUNNER_TEMP/mysocial-release.jks" "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+            echo "Configured private release signing from GitHub Secrets."
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 not set; release build falls back to shared debug.keystore."
+          fi
+
       - name: Build Release APK & AAB Bundle
         env:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
@@ -72,6 +88,10 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8 -XX:+UseG1GC" \
             -PappVersionCode=${{ steps.vars.outputs.ver_code }} \
             -PappVersionName=${{ steps.vars.outputs.ver_name }}
+
+      - name: Cleanup Keystore Material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mysocial-release.jks" keystore.properties
 
       - name: Prepare Release Assets
         run: |

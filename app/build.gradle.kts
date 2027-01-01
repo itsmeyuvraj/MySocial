@@ -1,4 +1,5 @@
 import java.io.ByteArrayOutputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -46,7 +47,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.mysocial.mesh"
+        applicationId = "com.yuvraj.social.mysocial"
         minSdk = 26
         targetSdk = 34
         versionCode = vCode
@@ -58,12 +59,31 @@ android {
         }
     }
 
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) {
+            keystorePropsFile.inputStream().use { load(it) }
+        }
+    }
+
     signingConfigs {
         create("shared") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        val relStorePath = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+        val relStoreFile = relStorePath?.let { p ->
+            file(p).takeIf { it.exists() } ?: rootProject.file(p).takeIf { it.exists() }
+        }
+        if (relStoreFile != null) {
+            create("release") {
+                storeFile = relStoreFile
+                storePassword = keystoreProps.getProperty("storePassword", "")
+                keyAlias = keystoreProps.getProperty("keyAlias", "")
+                keyPassword = keystoreProps.getProperty("keyPassword", "")
+            }
         }
     }
 
@@ -75,7 +95,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

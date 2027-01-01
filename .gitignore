@@ -12,3 +12,7 @@ captures/
 .cxx
 target/
 **/target/
+/keystore.properties
+*.jks
+*.p12
+*.pepk
